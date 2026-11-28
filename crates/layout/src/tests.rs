@@ -35,6 +35,17 @@ fn lay(doc: &Document) -> DocLayout {
     layout(doc, &mut c, &LayoutOptions::default())
 }
 
+/// Whether hyphenation patterns for `lang` are built in: they come from the Language data
+/// (`CRAFT_I18N_DIR` when craft-proof is built); without it hyphenation is off, and the tests
+/// that pin hyphenated lines skip, as craft-proof's own do.
+fn hyphenation_data(lang: wordcraft_proof::ProofLang, word: &str) -> bool {
+    let has = wordcraft_proof::hyphen::word_breaks_in(word, lang).1 != wordcraft_proof::hyphen::Source::None;
+    if !has {
+        eprintln!("skipped: no {lang:?} hyphenation patterns (built without the Language data, CRAFT_I18N_DIR)");
+    }
+    has
+}
+
 /// These pagination fixtures test physical boundaries, not the host's Aptos substitution.
 /// Keep their explicit spacing local; ordinary document/layout defaults remain unchanged.
 pub(super) fn pagination_fixture_document(text: &str) -> Document {
@@ -1248,6 +1259,9 @@ fn many_hidden_float_anchors_lay_out_in_linear_time() {
 #[test]
 fn fragmented_hidden_text_lays_out_like_the_visible_text() {
     crate::test_fonts();
+    if !hyphenation_data(wordcraft_proof::ProofLang::En, "international") {
+        return;
+    }
     // Visible words with a hidden multi-byte char after every visible one, formatted in alternating
     // runs (bold on and off) so no two left-out runs are adjacent or merge. The plain paragraph has
     // the same visible runs without the hidden chars, so both lay out the same widths whatever font
@@ -6231,6 +6245,9 @@ fn drop_cap_font_covers_scripts_and_alignment_keeps_the_gap() {
 #[test]
 fn auto_hyphenation_breaks_long_words() {
     crate::test_fonts();
+    if !hyphenation_data(wordcraft_proof::ProofLang::En, "internationalization") {
+        return;
+    }
     let text = "Internationalization considerations notwithstanding, administrators systematically reconsidered extraordinarily uncharacteristic responsibilities. ".repeat(4);
     let mut d = Document::from_text(&text);
     let off = lay(&d);
@@ -11977,11 +11994,15 @@ fn hyphenation_and_proofing_follow_each_runs_language() {
     let para = l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { Some(para.clone()) } else { None }).expect("a paragraph");
     // Byte offsets after which a hyphen may go.
     let ends: Vec<usize> = para.hyph_after.iter().filter_map(|&k| para.clusters.get(k as usize).map(|c| c.end)).collect();
-    for prefix in ["Kon", "Konsty", "Konstytu", "Konstytucyj", "Konstytucyjne"] {
-        assert!(ends.contains(&prefix.len()), "Polish kon-sty-tu-cyj-ne-go: no break after {prefix:?} in {ends:?}");
+    if hyphenation_data(wordcraft_proof::ProofLang::Pl, "konstytucyjnego") {
+        for prefix in ["Kon", "Konsty", "Konstytu", "Konstytucyj", "Konstytucyjne"] {
+            assert!(ends.contains(&prefix.len()), "Polish kon-sty-tu-cyj-ne-go: no break after {prefix:?} in {ends:?}");
+        }
     }
-    for prefix in ["ty", "typog", "typogra"] {
-        assert!(ends.contains(&(eng + prefix.len())), "English ty-pog-ra-phy: no break after {prefix:?} in {ends:?}");
+    if hyphenation_data(wordcraft_proof::ProofLang::En, "typography") {
+        for prefix in ["ty", "typog", "typogra"] {
+            assert!(ends.contains(&(eng + prefix.len())), "English ty-pog-ra-phy: no break after {prefix:?} in {ends:?}");
+        }
     }
     // Spelling: the Polish misspelling and the English one; Polish words aren't English errors.
     let flagged: Vec<&str> = para.issues.iter().filter(|i| !i.2).map(|i| &text[i.0..i.1]).collect();
