@@ -4538,7 +4538,6 @@ version = "0.18.1"
 dependencies = [
  "base64 0.23.1",
  "craft-keymap",
- "craft-zip",
  "log",
  "serde",
  "serde_json",
@@ -4546,6 +4545,7 @@ dependencies = [
  "wordcraft-doc",
  "wordcraft-engine",
  "wordcraft-fonts",
+ "wordcraft-formats",
  "wordcraft-geom",
  "wordcraft-layout",
  "wordcraft-render",
