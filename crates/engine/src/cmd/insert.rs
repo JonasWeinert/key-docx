@@ -13,7 +13,7 @@ mod items;
 mod links;
 mod objects;
 
-pub(crate) use header_footer::saved_copy;
+pub use header_footer::saved_copy;
 use header_footer::{create_hf, edit_hf, header_footer, new_empty_headers, strip_headers};
 pub use items::{
     DropCapState, default_date_picture, drop_cap_state, format_date, format_date_at, format_date_at_in, format_date_in, format_date_parts,

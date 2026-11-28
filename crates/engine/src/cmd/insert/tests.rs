@@ -193,6 +193,18 @@ fn an_empty_new_header_is_never_saved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Key's background autosave writes the copy `file.save` would: `saved_copy` is public and
+/// leaves out a header just made and still empty (none to strip: `None`).
+#[test]
+fn saved_copy_is_the_document_a_save_writes() {
+    let mut s = two_pages();
+    assert!(crate::cmd::insert::saved_copy(&s).is_none(), "nothing to strip");
+    s.run("insert.editHeader", &json!({"page": 0})).unwrap();
+    let copy = crate::cmd::insert::saved_copy(&s).expect("the empty header is stripped");
+    assert!(copy.parts.values().all(|p| p.kind != PartKind::Header));
+    assert_eq!(headers(&s), 1, "the session keeps it");
+}
+
 /// #960 review: with no header anywhere, one made on a later section's page goes in the first
 /// section, linked through to the later ones (Word's "Link to Previous" default); with Odd &
 /// Even on and only a default header, an even page edits the one it shows.
