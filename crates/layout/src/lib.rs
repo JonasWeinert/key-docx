@@ -339,6 +339,11 @@ pub struct DocLayout {
 
 /// Lay out the whole document.
 pub fn layout(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions) -> DocLayout {
+    // Every paragraph's style chain is resolved once per style, not per paragraph and pass.
+    wordcraft_doc::resolve::with_style_memo(|| layout_memoised(doc, cache, opts))
+}
+
+fn layout_memoised(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions) -> DocLayout {
     #[cfg(test)]
     crate::test_fonts();
     let t0 = now_ms();

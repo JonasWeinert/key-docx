@@ -8,6 +8,39 @@ use crate::props::{
 };
 use crate::styles::{StyleKind, StyleSheet};
 
+thread_local! {
+    /// Paragraph style chains resolved within [`with_style_memo`] on this thread.
+    static MEMO: std::cell::RefCell<Option<StyleMemo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One style sheet's resolved paragraph style chains (over the document defaults), by style name.
+#[derive(Default)]
+struct StyleMemo {
+    sheet: usize,
+    para: std::collections::HashMap<String, ParaProps>,
+    chr: std::collections::HashMap<String, CharProps>,
+}
+
+/// Runs `f` with style resolution memoised on this thread: a paragraph style's chain over the
+/// document defaults is walked once per style instead of once per paragraph and run (layout
+/// resolves every paragraph several times a pass; on a long document that was most of a
+/// keystroke's relayout). Only for code that doesn't change the style sheets it resolves through
+/// while `f` runs, as layout, which borrows the document. Nested calls share the outer memo.
+pub fn with_style_memo<R>(f: impl FnOnce() -> R) -> R {
+    if MEMO.with(|m| m.borrow().is_some()) {
+        return f();
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MEMO.with(|m| *m.borrow_mut() = None);
+        }
+    }
+    MEMO.with(|m| *m.borrow_mut() = Some(StyleMemo::default()));
+    let _reset = Reset;
+    f()
+}
+
 /// Automatic (HTML-style) paragraph spacing, points: what Word for Windows gives `w:beforeAutospacing`
 /// and `w:afterAutospacing` at any font size (measured).
 pub const AUTO_SPACING: f32 = 14.0;
@@ -383,6 +416,31 @@ impl StyleSheet {
         diff_patch(&chain(with), &chain(self.default_chr.clone()))
     }
 
+    /// The memoised value of `key` (see [`with_style_memo`]), else `make()`.
+    fn memo<T: Clone>(&self, key: &str, pick: fn(&mut StyleMemo) -> &mut std::collections::HashMap<String, T>, make: impl FnOnce() -> T) -> T {
+        let sheet = std::ptr::from_ref(self) as usize;
+        let hit = MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            let memo = m.as_mut()?;
+            if memo.sheet != sheet {
+                *memo = StyleMemo { sheet, ..Default::default() };
+            }
+            pick(memo).get(key).cloned()
+        });
+        if let Some(v) = hit {
+            return v;
+        }
+        let v = make();
+        MEMO.with(|m| {
+            if let Some(memo) = m.borrow_mut().as_mut()
+                && memo.sheet == sheet
+            {
+                pick(memo).insert(key.to_string(), v.clone());
+            }
+        });
+        v
+    }
+
     /// Resolve a paragraph's properties.
     pub fn resolve_para(&self, p: &ParaProps) -> ResolvedPara {
         self.resolve_para_in(p, None)
@@ -395,11 +453,14 @@ impl StyleSheet {
     /// property the paragraph style chain sets, Normal included, beats the table style.
     pub fn resolve_para_in(&self, p: &ParaProps, table: Option<&ParaProps>) -> ResolvedPara {
         let style = p.style.clone().unwrap_or_else(|| "Normal".into());
-        let mut defaults = self.default_para.clone();
-        if let Some(t) = table {
-            defaults.overlay(&ParaProps { style: None, ..t.clone() });
-        }
-        let (mut base, _) = self.para_style_props_over(&style, defaults, CharProps::default());
+        let mut base = match table {
+            None => self.memo(&style, |m| &mut m.para, || self.para_style_props_over(&style, self.default_para.clone(), CharProps::default()).0),
+            Some(t) => {
+                let mut defaults = self.default_para.clone();
+                defaults.overlay(&ParaProps { style: None, ..t.clone() });
+                self.para_style_props_over(&style, defaults, CharProps::default()).0
+            }
+        };
         let mut direct = p.clone();
         if let (Some(b), Some(d)) = (base.tabs.clone(), direct.tabs.clone()) {
             let mut merged: Vec<TabStop> = b.into_iter().filter(|t| !d.iter().any(|a| (a.pos - t.pos).abs() < 0.5)).collect();
@@ -426,11 +487,15 @@ impl StyleSheet {
     /// paragraph is in. Order: document defaults, the table style, the paragraph style chain, the
     /// character style chain, direct formatting (ECMA-376 §17.7.2).
     pub fn resolve_char_in(&self, para_style: Option<&str>, table: Option<&CharProps>, c: &CharProps) -> ResolvedChar {
-        let mut defaults = self.default_chr.clone();
-        if let Some(t) = table {
-            defaults.overlay(&CharProps { style: None, ..t.clone() });
-        }
-        let (_, mut cp) = self.para_style_props_over(para_style.unwrap_or("Normal"), ParaProps::default(), defaults);
+        let name = para_style.unwrap_or("Normal");
+        let mut cp = match table {
+            None => self.memo(name, |m| &mut m.chr, || self.para_style_props_over(name, ParaProps::default(), self.default_chr.clone()).1),
+            Some(t) => {
+                let mut defaults = self.default_chr.clone();
+                defaults.overlay(&CharProps { style: None, ..t.clone() });
+                self.para_style_props_over(name, ParaProps::default(), defaults).1
+            }
+        };
         if let Some(cs) = c.style.as_deref() {
             for s in self.chain(cs) {
                 if s.kind == StyleKind::Character || s.kind == StyleKind::Paragraph {
@@ -460,6 +525,30 @@ fn diff_patch<T: Serialize + serde::de::DeserializeOwned + Default>(with: &T, wi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memoised_resolution_matches_and_follows_the_style_sheet() {
+        let a = StyleSheet::builtin();
+        let mut b = StyleSheet::builtin();
+        let mut heading = b.get("Heading1").cloned().expect("Heading1");
+        heading.para.space_before = Some(42.0);
+        heading.chr.size = Some(30.0);
+        b.upsert(heading);
+        let p = ParaProps { style: Some("Heading1".into()), ..Default::default() };
+        let c = CharProps::default();
+        let plain = (a.resolve_para(&p), b.resolve_para(&p), a.resolve_char(Some("Heading1"), &c), b.resolve_char(Some("Heading1"), &c));
+        let memo = with_style_memo(|| {
+            // Twice each and alternating sheets: hits must not cross from one sheet to the other.
+            let first = (a.resolve_para(&p), b.resolve_para(&p), a.resolve_char(Some("Heading1"), &c), b.resolve_char(Some("Heading1"), &c));
+            let again = (a.resolve_para(&p), b.resolve_para(&p), a.resolve_char(Some("Heading1"), &c), b.resolve_char(Some("Heading1"), &c));
+            assert_eq!(first, again);
+            first
+        });
+        assert_eq!(plain, memo);
+        assert_eq!(memo.1.space_before, 42.0);
+        assert_ne!(memo.0.space_before, 42.0);
+        assert!(MEMO.with(|m| m.borrow().is_none()), "the memo ends with the scope");
+    }
 
     /// Superscript and subscript sizes as Word for Mac sets them (measured from digit advances in
     /// its PDF export): 0.65 of the size, rounded to the half point.
