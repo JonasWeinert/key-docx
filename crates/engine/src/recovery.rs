@@ -123,6 +123,11 @@ impl Session {
         self.dirty = true;
         self.recovery_slot.adopt(id, self.rev());
     }
+    /// The record the active document keeps its recovery copy in, once one has been written
+    /// (a host that restarts can then reopen that document's own copy).
+    pub fn recovery_id(&self) -> Option<&str> {
+        self.recovery_slot.id.as_deref()
+    }
     pub fn recovery_wait(&self) -> Option<std::time::Duration> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(r) = &self.recovery {
