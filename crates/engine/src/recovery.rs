@@ -9,6 +9,10 @@ pub struct RecoveryInfo {
     pub id: String,
     pub name: String,
     pub saved_at: String,
+    /// The file the document was opened from or saved to, so a restored copy can go back there
+    /// (copies written before this field have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
