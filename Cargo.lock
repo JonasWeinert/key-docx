@@ -4539,6 +4539,7 @@ dependencies = [
  "base64 0.23.1",
  "craft-keymap",
  "log",
+ "memmap2",
  "serde",
  "serde_json",
  "sha1 0.11.0",
