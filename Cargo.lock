@@ -4533,6 +4533,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-docx-host"
+version = "0.18.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft-keymap",
+ "craft-zip",
+ "log",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "wordcraft-doc",
+ "wordcraft-engine",
+ "wordcraft-fonts",
+ "wordcraft-geom",
+ "wordcraft-layout",
+ "wordcraft-render",
+ "wordcraft-zotero",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
