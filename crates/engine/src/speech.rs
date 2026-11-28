@@ -61,6 +61,37 @@ pub fn is_citation_code(instr: &str) -> bool {
     ["ZOTERO_ITEM", "ZOTERO_BIBL", "CSL_CITATION", "CSL_BIBLIOGRAPHY", "MENDELEY", "EN.CITE", "EN.REFLIST"].iter().any(|k| rest.starts_with(k))
 }
 
+/// Is this hyperlink address a Key citation (`key://source/<id>?cite=…`, Key's notes format)?
+pub fn is_key_citation_link(href: &str) -> bool {
+    href.starts_with("key://source/")
+}
+
+/// Key citations in `story`: each run of text linked to a Key citation address, as (start, end).
+pub fn key_citation_spans(doc: &Document, story: wordcraft_doc::StoryRef) -> Vec<(Pos, Pos)> {
+    let mut out = Vec::new();
+    for path in doc.para_paths(story) {
+        let Some(para) = doc.para(story, &path) else { continue };
+        let mut open: Option<(usize, &str)> = None;
+        for (off, c) in para.text.char_indices() {
+            let link = para.props_of_char(off).link.as_deref().filter(|l| is_key_citation_link(l));
+            match (open, link) {
+                (Some((_, a)), Some(b)) if a == b => {}
+                (Some((start, _)), _) => {
+                    out.push((Pos::new(story, path.clone(), start), Pos::new(story, path.clone(), off)));
+                    open = link.map(|l| (off, l));
+                }
+                (None, Some(l)) => open = Some((off, l)),
+                (None, None) => {}
+            }
+            let _ = c;
+        }
+        if let Some((start, _)) = open {
+            out.push((Pos::new(story, path.clone(), start), Pos::new(story, path.clone(), para.text.len())));
+        }
+    }
+    out
+}
+
 /// One sentence to speak: its text and where it is in the document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Utterance {
@@ -84,7 +115,14 @@ pub fn sentences(doc: &Document, from: &Pos, to: Option<&Pos>, skip_citations: b
     let story = from.story;
     // Spans to leave out: whole range fields, both markers included.
     let skipped = Spans::new(if skip_citations {
-        doc.field_ranges(story).into_iter().filter(|r| is_citation_code(&r.instr)).map(|r| (r.start, r.end)).collect()
+        let mut spans: Vec<(Pos, Pos)> = doc.field_ranges(story).into_iter().filter(|r| is_citation_code(&r.instr)).map(|r| (r.start, r.end)).collect();
+        // Key citations are links: their last character is the span's end.
+        for (a, b) in key_citation_spans(doc, story) {
+            let last = doc.para(story, &b.path).map_or(b.off, |p| p.prev_boundary(b.off));
+            spans.push((a, Pos { off: last, ..b }));
+        }
+        spans.sort();
+        spans
     } else {
         Vec::new()
     });
