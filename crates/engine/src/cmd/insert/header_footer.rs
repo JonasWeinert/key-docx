@@ -196,7 +196,7 @@ pub(super) fn new_empty_headers(s: &Session) -> Vec<u32> {
 
 /// The document as saved: without the headers/footers just made and still empty, so an unwritten
 /// one is never saved (`None` when there are none, to save the document as it is).
-pub(crate) fn saved_copy(s: &Session) -> Option<wordcraft_doc::Document> {
+pub fn saved_copy(s: &Session) -> Option<wordcraft_doc::Document> {
     let ids = new_empty_headers(s);
     if ids.is_empty() {
         return None;

@@ -686,7 +686,7 @@ impl Recovery {
                 None => new_id()?,
             };
             let name = d.path.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled draft".into());
-            let info = RecoveryInfo { id: id.clone(), name, saved_at: crate::cmd::now_iso() };
+            let info = RecoveryInfo { id: id.clone(), name, saved_at: crate::cmd::now_iso(), path: d.path.map(|p| p.to_string_lossy().into_owned()) };
             self.queue(Job::Save(Box::new(Snapshot { version: 1, info, generation: 0, document: d.doc.clone() }), d.id))?;
             d.slot.id = Some(id);
             d.slot.revision = Some(d.rev);

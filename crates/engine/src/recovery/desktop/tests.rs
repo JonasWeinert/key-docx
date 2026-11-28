@@ -46,7 +46,7 @@ fn load_retrying(store: &mut Store, id: &str) -> Snapshot {
 fn snapshot(id: &str, text: &str) -> Snapshot {
     Snapshot {
         version: 1,
-        info: RecoveryInfo { id: id.into(), name: "Synthetic draft".into(), saved_at: crate::cmd::now_iso() },
+        info: RecoveryInfo { id: id.into(), name: "Synthetic draft".into(), saved_at: crate::cmd::now_iso(), path: None },
         generation: 0,
         document: Document::from_text(text),
     }
