@@ -136,6 +136,8 @@ fn past_citation(s: &mut Session, _: &Value) -> CmdResult {
             }
         }
     }
+    // Key citations are hyperlinks to `key://source/…`.
+    spans.extend(speech::key_citation_spans(&s.doc, story));
     spans.sort();
     // The citation the caret is in or right before, else the next one.
     let Some(mut i) = spans.iter().position(|(_, end)| *end > caret) else {
@@ -193,6 +195,23 @@ mod tests {
 
     fn texts(s: &Session) -> Vec<String> {
         crate::speech::sentences(&s.doc, &Pos::body(0, 0), None, s.read_aloud.skip_citations).into_iter().map(|u| u.text).collect()
+    }
+
+    /// Key's citations are hyperlinks to `key://source/<id>?cite=…`: Read Aloud skips them and
+    /// Move Past Citation steps over them, as for Zotero's fields.
+    #[test]
+    fn key_citation_links_count_as_citations() {
+        let mut d = Document::from_text("Cats purr (Doe, 2020) loudly. Dogs bark.");
+        let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        p.format(10, 21, &|c: &mut CharProps| c.link = Some("key://source/abc?cite=%5B%7B%22id%22%3A%22abc%22%7D%5D".into())).unwrap();
+        let mut s = Session::new(d);
+        s.read_aloud.skip_citations = true;
+        let spoken = texts(&s).join(" ");
+        assert!(!spoken.contains("Doe"), "{spoken}");
+        assert!(spoken.contains("loudly"), "{spoken}");
+        s.sel = crate::Selection::caret(Pos::body(0, 12));
+        s.run("caret.pastCitation", &json!({})).unwrap();
+        assert_eq!(s.sel.focus, Pos::body(0, 21));
     }
 
     #[test]
