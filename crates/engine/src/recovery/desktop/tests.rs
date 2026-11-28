@@ -350,6 +350,20 @@ fn new_draft_restarts_restores_unsaved_and_explicitly_discards() {
 }
 
 #[test]
+fn the_active_document_names_its_copy() {
+    let t = Temp::new();
+    let mut s = session(&t.0);
+    assert_eq!(s.recovery_id(), None);
+    s.run("text.insert", &json!({"text": "Unsaved synthetic draft"})).unwrap();
+    save_now(&mut s);
+    let id = s.recovery_id().map(str::to_string).expect("a copy");
+    assert_eq!(records(&t.0), [id.clone()]);
+    drop(s);
+    let s = session(&t.0);
+    assert_eq!(s.recovery_documents()[0].id, id, "a later run finds it by that id");
+}
+
+#[test]
 fn existing_file_is_unchanged_and_successful_save_removes_copy() {
     let t = Temp::new();
     let file = t.0.join("original.docx");
