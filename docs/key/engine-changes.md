@@ -1,6 +1,8 @@
 # Engine changes Key made
 
 Each change to upstream crates (`crates/doc`, `layout`, `docx`, `engine`, `render`, …), newest first: what, why, and the test that covers it.
+"key-docx-host" is Key's DOCX host, now the DOCX back-end of `key-office-host` in Key's repository
+(`crates/key-office/docx`); tests named there are in that crate.
 
 | Date | Crate | Change | Why | Test |
 |---|---|---|---|---|
