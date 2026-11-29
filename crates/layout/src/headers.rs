@@ -2,6 +2,7 @@ use super::boxes::{BoxInput, layout_box};
 use super::cache::{Totals, hash_of};
 use super::ctx::{Ctx, with_pct_base, with_pin};
 use super::flow::again;
+use super::incr;
 use super::page::{PageBuilder, PageFrame, page_border_rules};
 use super::placed::{HfSlot, Placed};
 use super::{
@@ -400,7 +401,9 @@ pub(crate) fn marks_key(marks: Option<&fields::BookmarkPages>) -> u64 {
     hash_of(&v).max(1)
 }
 
-pub(crate) fn headers_footers(ctx: &mut Ctx, pages: &mut [Page], sections: &[(usize, &SectionProps)], totals: &Totals) {
+/// Key: `memo` hands back a page's header and footer from the last layout when what they are
+/// laid out from is the same ([`incr::HfMemo`]), and keeps this layout's.
+pub(crate) fn headers_footers(ctx: &mut Ctx, pages: &mut [Page], sections: &[(usize, &SectionProps)], totals: &Totals, memo: &mut incr::HfMemo) {
     let total = pages.len() as u32;
     let hf = Arc::clone(&ctx.hf);
     let even_odd = ctx.doc.settings.even_odd_headers;
@@ -447,6 +450,11 @@ pub(crate) fn headers_footers(ctx: &mut Ctx, pages: &mut [Page], sections: &[(us
             });
             (ix.clone(), ix.page_at(paths, page.first_block))
         });
+        let key = incr::HfKey::new((hid, fid), page, total, totals.section(page.section));
+        if styles.is_none() && memo.reuse(i, &key, page) {
+            continue;
+        }
+        let before = memo.watch(ctx);
         let w = sect.text_width();
         let x = sect.margin_left + sect.gutter;
         if let Some(id) = hid
@@ -483,6 +491,8 @@ pub(crate) fn headers_footers(ctx: &mut Ctx, pages: &mut [Page], sections: &[(us
             page.footer = behind.into_iter().chain(items).chain(front).collect();
             page.footer_story = Some(id);
         }
+        let pure = styles.is_none() && memo.unchanged(ctx, before);
+        memo.keep(key, page, pure);
     }
     ctx.fields.styleref = None;
 }

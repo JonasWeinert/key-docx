@@ -1085,10 +1085,14 @@ impl Document {
             // ends before the mark: a linked mark would carry the link into every paragraph Enter
             // makes from it (issue #413).
             if to == para.len() && (from == 0 || p != a.path) {
-                let style = para.mark.style.clone();
+                let (before, style) = (para.mark.clone(), para.mark.style.clone());
                 f(&mut para.mark);
                 if para.mark.link.take().is_some() {
                     para.mark.style = style.filter(|s| s != "Hyperlink");
+                }
+                // The mark's formatting is laid out too (an empty paragraph's line height).
+                if para.mark != before {
+                    para.touch();
                 }
             }
         }

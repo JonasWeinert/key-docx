@@ -91,3 +91,36 @@ fn triple_strokes_draw_three_lines() {
     assert_eq!(runs(line(10.0, 2.0, 10.0, 18.0, Stroke::Triple), true), 3, "vertical triple");
     assert_eq!(runs(line(2.0, 10.0, 18.0, 10.0, Stroke::Double), false), 2, "horizontal double");
 }
+
+/// Threads that need the same picture at once decode it once: the others wait for it and take
+/// it from the cache (tiles of one page render in parallel, each reaching the same picture).
+#[test]
+fn a_picture_needed_by_many_threads_at_once_is_made_once() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let made = Arc::new(AtomicUsize::new(0));
+    let cache: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+    let start = Arc::new(std::sync::Barrier::new(8));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let (made, cache, start) = (made.clone(), cache.clone(), start.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                super::media::single_flight(
+                    (9, "picture".to_string(), 1),
+                    || *cache.lock().unwrap(),
+                    || {
+                        made.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        *cache.lock().unwrap() = Some(42);
+                        42
+                    },
+                )
+            })
+        })
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), 42);
+    }
+    assert_eq!(made.load(Ordering::SeqCst), 1, "decoded once");
+}
