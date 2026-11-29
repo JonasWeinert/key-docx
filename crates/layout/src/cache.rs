@@ -79,6 +79,18 @@ impl LayoutCache {
     pub fn last_was_incremental(&self) -> bool {
         self.resumed
     }
+    /// Key: forgets the paragraph layouts whose words were waiting for the spelling provider
+    /// ([`crate::spelling`]), and the last pass (an incremental one would keep their pages), so
+    /// the next layout proofs them again with its answers. Whether there were any.
+    pub fn drop_pending_proofing(&mut self) -> bool {
+        let before = self.paras.len();
+        self.paras.retain(|_, p| !p.proof_pending);
+        let dropped = self.paras.len() != before;
+        if dropped {
+            self.walk = None;
+        }
+        dropped
+    }
     pub fn clear(&mut self) {
         self.paras.clear();
         self.measures.clear();

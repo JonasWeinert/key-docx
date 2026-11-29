@@ -247,6 +247,17 @@ impl Session {
         self.cache.last_was_incremental()
     }
 
+    /// Key: lays the paragraphs whose words were waiting for the spelling provider
+    /// (`wordcraft_layout::spelling`) out again at the next layout, with its answers; the others
+    /// keep their layouts. Whether there were any.
+    pub fn refresh_proofing(&mut self) -> bool {
+        let dropped = self.cache.drop_pending_proofing();
+        if dropped {
+            self.layout = Default::default();
+        }
+        dropped
+    }
+
     /// Invalidate the cached layout (fonts changed etc.).
     pub fn relayout(&mut self) {
         self.layout = Default::default();

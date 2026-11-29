@@ -69,6 +69,8 @@ pub struct ParaLayout {
     pub notes: Vec<(usize, u32)>,
     /// Proofing issues: (byte start, byte end, grammar?).
     pub issues: Vec<(usize, usize, bool)>,
+    /// Key: some of its words wait for the spelling provider's answer ([`crate::spelling`]).
+    pub proof_pending: bool,
     /// Drop cap: (clusters at the start that form it, lines it drops, the indent of those lines:
     /// the letter's width and its distance from the text, or 0 in the margin).
     pub drop_cap: Option<(usize, u8, f32)>,

@@ -7,6 +7,7 @@ they are except for the changes Key needs; Key adds:
 | Path | What it is |
 |---|---|
 | `crates/key-host` (`key-docx-host`) | Native host process: owns the engine `Session`s and speaks Key's framed stdio protocol ([docs/key/host-protocol.md](docs/key/host-protocol.md)) |
+| `crates/key-macspell` (`key-docx-macspell`) | macOS's own spell checker (NSSpellChecker) for the host: the languages Key ships no dictionary for. One `unsafe` call (null out-pointer), so it has its own lints |
 | `packages/key-docx-ui` (`@key/docx-ui`) | Key's TypeScript/React editor UI: document canvas, ribbon, dialogs, panes, citations |
 | `docs/key/` | Architecture and protocol |
 
