@@ -792,6 +792,45 @@ impl StyleSheet {
     pub fn find(&self, name_or_id: &str) -> Option<&Style> {
         self.get(name_or_id).or_else(|| self.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name_or_id)))
     }
+    /// [`StyleSheet::find`], adding a built-in style the sheet doesn't define yet from
+    /// [`StyleSheet::builtin`] (with the styles it is based on and its linked style, when those
+    /// are missing too), as Word adds a latent style (`TOC 1` in a document without a table of
+    /// contents) the first time it is applied or modified. Its id; `None` when neither has it.
+    pub fn find_or_add_builtin(&mut self, name_or_id: &str) -> Option<String> {
+        if let Some(st) = self.find(name_or_id) {
+            return Some(st.id.clone());
+        }
+        let builtin = StyleSheet::builtin();
+        let id = builtin.find(name_or_id)?.id.clone();
+        let mut wanted = vec![id.clone()];
+        let mut added = Vec::new();
+        while let Some(sid) = wanted.pop() {
+            let Some(b) = builtin.get(&sid) else { continue };
+            if self.get(&sid).is_some() || self.find(&b.name).is_some() || added.contains(&sid) {
+                continue;
+            }
+            wanted.extend(b.based_on.iter().chain(&b.linked).chain(&b.next).cloned());
+            added.push(sid);
+            self.styles.push(b.clone());
+        }
+        // A style the sheet has under another id (`Standard` named `Normal`) is referred to by it.
+        let own = |sheet: &StyleSheet, r: &mut Option<String>| {
+            if let Some(x) = r.as_ref()
+                && sheet.get(x).is_none()
+                && let Some(found) = builtin.get(x).and_then(|b| sheet.find(&b.name))
+            {
+                *r = Some(found.id.clone());
+            }
+        };
+        for sid in &added {
+            let Some(mut st) = self.get(sid).cloned() else { continue };
+            own(self, &mut st.based_on);
+            own(self, &mut st.linked);
+            own(self, &mut st.next);
+            self.upsert(st);
+        }
+        Some(id)
+    }
     /// The Quick Styles gallery, in priority order.
     pub fn gallery(&self) -> Vec<&Style> {
         let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && s.kind != StyleKind::Table).collect();
@@ -1012,6 +1051,27 @@ mod tests {
         let json = serde_json::to_value(ParaProps { adjust_right_indent: Some(false), ..Default::default() }).unwrap();
         assert_eq!(json["adjustRightIndent"], false);
         assert_eq!(serde_json::from_value::<ParaProps>(json).unwrap().adjust_right_indent, Some(false));
+    }
+
+    /// A built-in style the sheet lacks is added on first use, with what it is based on, and
+    /// refers to the sheet's own styles by their ids.
+    #[test]
+    fn a_missing_builtin_style_is_added_on_first_use() {
+        let mut s = StyleSheet::builtin();
+        s.styles.retain(|st| !st.id.starts_with("TOC"));
+        let normal = s.styles.iter_mut().find(|st| st.id == "Normal").unwrap();
+        normal.id = "Standard".into();
+        let before = s.styles.len();
+        assert_eq!(s.find_or_add_builtin("TOC 1").as_deref(), Some("TOC1"));
+        assert_eq!(s.styles.len(), before + 1, "only TOC 1 is added");
+        let toc1 = s.get("TOC1").unwrap();
+        assert_eq!(toc1.based_on.as_deref(), Some("Standard"));
+        assert_eq!(toc1.next.as_deref(), Some("Standard"));
+        assert_eq!(s.find_or_add_builtin("TOC2").as_deref(), Some("TOC2"), "found by id too");
+        assert_eq!(s.find_or_add_builtin("TOC1").as_deref(), Some("TOC1"));
+        assert_eq!(s.styles.len(), before + 2);
+        assert_eq!(s.find_or_add_builtin("No Such Style"), None);
+        assert_eq!(s.styles.len(), before + 2);
     }
 
     #[test]

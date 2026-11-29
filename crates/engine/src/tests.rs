@@ -1,3 +1,28 @@
+/// A built-in style the document doesn't define (TOC 1, in a file without a table of contents)
+/// can be modified and applied, as in Word: it is added on first use, and only then.
+#[test]
+fn a_latent_builtin_style_is_added_on_first_use() {
+    let mut doc = wordcraft_doc::Document::from_text("Entry");
+    Arc::make_mut(&mut doc.styles).styles.retain(|st| !st.id.starts_with("TOC"));
+    let mut s = Session::new(doc);
+    let count = s.doc.styles.styles.len();
+    // Looking at it, or a style no one has, adds nothing.
+    assert!(s.run("styles.modify", &json!({"style": "No Such Style", "chr": {"bold": true}})).is_err());
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "format.bold", json!({}));
+    assert_eq!(s.doc.styles.styles.len(), count, "documents that don't use it don't get it");
+    run(&mut s, "styles.modify", json!({"style": "TOC1", "chr": {"italic": true}}));
+    let toc1 = s.doc.styles.get("TOC1").expect("TOC 1 was added");
+    assert_eq!((toc1.name.as_str(), toc1.chr.italic, toc1.based_on.as_deref()), ("TOC 1", Some(true), Some("Normal")));
+    assert_eq!(s.doc.styles.styles.len(), count + 1, "only TOC 1");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.styles.get("TOC1").is_none(), "undo takes it away again");
+    run(&mut s, "styles.apply", json!({"style": "TOC 2"}));
+    let path = s.doc.para_paths(StoryRef::Body).remove(0);
+    assert_eq!(s.doc.para(StoryRef::Body, &path).unwrap().props.style.as_deref(), Some("TOC2"));
+    assert!(s.doc.styles.get("TOC2").is_some());
+}
+
 // A copy of craft-proof's hand-written Czech fixture (`crates/proof/src/cs/test_dict.rs` in
 // craft-libs, which a dependency's tests can't share); its install helper resolves this parent import.
 use wordcraft_proof::cs::install_dictionary;
@@ -12969,10 +12994,9 @@ fn a_version_snapshot_does_not_survive_an_untitled_comparison() {
     }
 }
 
-/// A comparison with an `original` replaces the open document in place — the handler loads the
-/// original into `s.doc` without `set_document` — so `document_id` does not move and two
-/// identical comparisons produce identical documents. A comparison is an edit of its own all
-/// the same: the `replaces_document` guard keeps its undo step (#4004 review).
+/// A comparison with an `original` (or shown in a new document) opens its result beside the
+/// open document, as Word does: each comparison is a new, unsaved document, and the document it
+/// ran from keeps its text, file and undo history.
 #[test]
 fn a_repeated_comparison_is_still_an_edit() {
     let dir = std::env::temp_dir().join(format!("wordcraft-compare-twice-{}", std::process::id()));
@@ -12982,17 +13006,25 @@ fn a_repeated_comparison_is_still_an_edit() {
     other.run("file.save", &json!({"path": original.to_string_lossy()})).unwrap();
 
     let mut s = Session::new(wordcraft_doc::Document::from_text("Current document."));
+    let home = s.document_id();
     let compare = json!({"original": original.to_string_lossy(), "text": "Revised document."});
     s.run("review.compare", &compare).unwrap();
-    let depth = s.undo_depth();
-    assert!(s.dirty);
-    s.run("review.compare", &compare).unwrap();
-    assert_eq!(s.undo_depth(), depth + 1, "the second comparison is an edit of its own");
+    let first = s.document_id();
+    assert_ne!(first, home, "the result is a document of its own");
     assert!(s.dirty, "the comparison result is unsaved");
+    let first_text = text(&s);
+    s.run("review.compare", &compare).unwrap();
+    assert!(s.dirty, "the comparison result is unsaved");
+    assert_eq!(text(&s), first_text, "two identical comparisons give identical documents");
+    assert_eq!(s.documents().len(), 3);
+    s.activate(home).unwrap();
+    assert_eq!(text(&s), "Current document.");
+    assert!(!s.dirty && s.undo_depth() == 0, "the document compared from is as it was");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A rejected comparison leaves the current document and its snapshots together.
+/// A comparison shown in a new document leaves a protected current document, its file and its
+/// snapshots as they are; one shown in the document itself is refused there.
 #[test]
 fn a_rejected_comparison_keeps_the_current_versions() {
     use wordcraft_doc::{CharProps, InlineObject};
@@ -13007,10 +13039,16 @@ fn a_rejected_comparison_keeps_the_current_versions() {
     s.doc.insert_object(&start, InlineObject::PermStart { id: 1, group: String::new(), editor: s.author.clone() }, &CharProps::default()).unwrap();
     s.run("review.restrict", &json!({"mode": "readOnly"})).unwrap();
     let before = s.doc.clone();
+    let home = s.document_id();
 
-    assert!(s.run("review.compare", &json!({"text": "Different document.", "showIn": "new"})).is_err());
+    assert!(s.run("review.compare", &json!({"text": "Different document.", "showIn": "original"})).is_err());
     assert_eq!(s.doc, before);
-    assert_eq!(s.versions.len(), 1, "a rejected comparison discarded the current document's snapshot");
+    s.run("review.compare", &json!({"text": "Different document.", "showIn": "new"})).unwrap();
+    assert_ne!(s.document_id(), home);
+    assert_eq!(s.path, None, "the result has no file");
+    s.activate(home).unwrap();
+    assert_eq!(s.doc, before);
+    assert_eq!(s.versions.len(), 1, "the current document keeps its snapshot");
     assert_eq!(s.path.as_deref(), Some(std::path::Path::new("original.docx")));
     assert_eq!(s.file_name.as_deref(), Some("original.docx"));
 }
