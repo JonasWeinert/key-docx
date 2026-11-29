@@ -1408,3 +1408,20 @@ fn copy_range_from_cell_into_para_after_table() {
         .collect();
     assert_eq!(texts, vec!["orld", "Foo", "Bar", "Trail"]);
 }
+
+/// Formatting a paragraph's mark (an empty paragraph selected with the text around it) gives the
+/// paragraph a new revision: layouts are cached by revision, and the mark's font sets an empty
+/// line's height.
+#[test]
+fn formatting_only_the_mark_gives_the_paragraph_a_new_revision() {
+    let mut d = Document::from_text("Text\n\nMore");
+    let rev = d.body[1].as_para().unwrap().rev;
+    d.format_range(&Pos::body(0, 2), &Pos::body(2, 2), &|c| c.italic = Some(true)).unwrap();
+    let p = d.body[1].as_para().unwrap();
+    assert_eq!(p.mark.italic, Some(true));
+    assert_ne!(p.rev, rev, "the empty paragraph is laid out again");
+    // Formatting that changes nothing keeps it.
+    let rev = p.rev;
+    d.format_range(&Pos::body(0, 2), &Pos::body(2, 2), &|c| c.italic = Some(true)).unwrap();
+    assert_eq!(d.body[1].as_para().unwrap().rev, rev);
+}

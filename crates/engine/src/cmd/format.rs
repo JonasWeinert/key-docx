@@ -437,10 +437,13 @@ fn resize(s: &mut Session, next: &dyn Fn(f32) -> f32) -> CmdResult {
             p.format(from, to, &format)?;
             // Keep format_range's paragraph-mark rule, including filtering linked marks.
             if to == p.len() && (from == 0 || path != a.path) {
-                let style = p.mark.style.clone();
+                let (before, style) = (p.mark.clone(), p.mark.style.clone());
                 format(&mut p.mark);
                 if p.mark.link.take().is_some() {
                     p.mark.style = style.filter(|s| s != "Hyperlink");
+                }
+                if p.mark != before {
+                    p.touch();
                 }
             }
         }
