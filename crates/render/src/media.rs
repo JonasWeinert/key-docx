@@ -70,7 +70,7 @@ fn in_flight() -> &'static InFlight {
 
 /// `cached()` if it is there; else `make()` it, once: other threads asking for the same `key`
 /// meanwhile wait and look again ([`InFlight`]).
-fn single_flight<T>(key: (u8, String, usize), cached: impl Fn() -> Option<T>, make: impl FnOnce() -> T) -> T {
+pub(crate) fn single_flight<T>(key: (u8, String, usize), cached: impl Fn() -> Option<T>, make: impl FnOnce() -> T) -> T {
     let f = in_flight();
     {
         let mut keys = lock(&f.keys);
