@@ -53,6 +53,50 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Pictures being decoded now, by cache and media key and the bytes' address: a render that
+/// needs one another thread is decoding waits for it and takes it from the cache, rather than
+/// decoding it too. Pages rendered in parallel (tiles of one page) all reach the same big picture
+/// at once, and each decoding a copy (a scanned page is tens of megabytes) multiplied the peak by
+/// the threads.
+struct InFlight {
+    keys: Mutex<HashSet<(u8, String, usize)>>,
+    done: std::sync::Condvar,
+}
+
+fn in_flight() -> &'static InFlight {
+    static F: std::sync::OnceLock<InFlight> = std::sync::OnceLock::new();
+    F.get_or_init(|| InFlight { keys: Mutex::new(HashSet::new()), done: std::sync::Condvar::new() })
+}
+
+/// `cached()` if it is there; else `make()` it, once: other threads asking for the same `key`
+/// meanwhile wait and look again ([`InFlight`]).
+fn single_flight<T>(key: (u8, String, usize), cached: impl Fn() -> Option<T>, make: impl FnOnce() -> T) -> T {
+    let f = in_flight();
+    {
+        let mut keys = lock(&f.keys);
+        loop {
+            if let Some(v) = cached() {
+                return v;
+            }
+            if !keys.contains(&key) {
+                keys.insert(key.clone());
+                break;
+            }
+            keys = f.done.wait(keys).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+    // Taken off the list however `make` ends (a panic unwinds through here too).
+    struct Done<'a>(&'a InFlight, (u8, String, usize));
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            lock(&self.0.keys).remove(&self.1);
+            self.0.done.notify_all();
+        }
+    }
+    let _done = Done(f, key);
+    make()
+}
+
 /// A decoded picture, or why it isn't drawn.
 pub(crate) type Decoded = Result<Arc<Pixmap>, Refusal>;
 
@@ -226,16 +270,19 @@ pub(crate) fn vector_for(doc: &Document, key: &str) -> Option<Arc<Vector>> {
     if !craft_metafile::is_metafile(bytes) {
         return None;
     }
-    if let Some(v) = lock(vectors()).get(key, bytes) {
-        return v;
-    }
-    let v = build_vector(bytes).map(Arc::new);
-    if v.is_none() {
-        log::warn!("picture `{key}` is a metafile that could not be read");
-    }
-    let size = v.as_ref().map_or(0, |v| v.bytes());
-    lock(vectors()).insert(key, bytes, v.clone(), size);
-    v
+    single_flight(
+        (0, key.to_string(), Arc::as_ptr(bytes) as usize),
+        || lock(vectors()).get(key, bytes),
+        || {
+            let v = build_vector(bytes).map(Arc::new);
+            if v.is_none() {
+                log::warn!("picture `{key}` is a metafile that could not be read");
+            }
+            let size = v.as_ref().map_or(0, |v| v.bytes());
+            lock(vectors()).insert(key, bytes, v.clone(), size);
+            v
+        },
+    )
 }
 
 /// Parses a metafile and decodes its bitmaps and pattern tiles. None when the picture has no
@@ -586,13 +633,16 @@ pub(crate) fn pixmap_for(doc: &Document, key: &str, fx: wordcraft_doc::picfx::Pi
     let fx = fx.clamped();
     let cache_key =
         if fx.changes_pixels() { std::borrow::Cow::Owned(format!("{key}#fx{},{}", fx.bright, fx.contrast)) } else { std::borrow::Cow::Borrowed(key) };
-    if let Some(v) = lock(images()).get(&cache_key, bytes) {
-        return v;
-    }
-    let pm = decode_pixmap_checked(bytes, fx).map(|p| Arc::new(cacheable(p)));
-    let size = pm.as_ref().map_or(0, |p| p.width() as usize * p.height() as usize * 4);
-    lock(images()).insert(&cache_key, bytes, pm.clone(), size);
-    pm
+    single_flight(
+        (1, cache_key.to_string(), Arc::as_ptr(bytes) as usize),
+        || lock(images()).get(&cache_key, bytes),
+        || {
+            let pm = decode_pixmap_checked(bytes, fx).map(|p| Arc::new(cacheable(p)));
+            let size = pm.as_ref().map_or(0, |p| p.width() as usize * p.height() as usize * 4);
+            lock(images()).insert(&cache_key, bytes, pm.clone(), size);
+            pm
+        },
+    )
 }
 
 /// A decoded picture at a size the media cache keeps. One too large for the whole cache is
