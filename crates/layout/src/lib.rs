@@ -59,6 +59,7 @@ mod ctx;
 mod floats;
 mod flow;
 mod headers;
+mod incr;
 mod metafile;
 mod missing;
 mod notes;
@@ -86,6 +87,7 @@ use headers::MAX_HEADER_ITEMS;
 #[cfg(test)]
 use headers::placed_cost;
 use headers::placed_cost_by;
+pub use incr::verify_incremental;
 pub use metafile::{MAX_METAFILE_DASHES, crop_sides, crop_window, metafile_average_color, metafile_dashes, metafile_miter_limit};
 pub use missing::{MAX_MISSING_GLYPHS, MissingGlyphs, metafile_text_run, missing_watermark_glyphs, watermark_run};
 pub use notes::DECOR_STORY;
@@ -192,7 +194,7 @@ fn hindi_locale(tag: &str) -> bool {
     matches!(lang.as_str(), "ar" | "fa" | "ur" | "ps" | "sd" | "ku" | "ckb")
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutOptions {
     pub view: ViewMode,
     /// Width of the window in Web/Draft views, points.
@@ -352,9 +354,11 @@ fn layout_memoised(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions
     // numbered again on each page likewise settle over a few more passes.
     let per_page = opts.view == ViewMode::Print
         && doc.sections().iter().any(|(_, s)| doc.note_options(s, false).num_restart == wordcraft_doc::section::NoteRestart::EachPage);
-    let mut note_pages = HashMap::new();
+    // Key: a layout going on from the last one starts from what that one settled on.
+    let seed = incr::seed(cache, opts);
+    let mut note_pages = seed.as_ref().map(|s| s.1.clone()).unwrap_or_default();
     let mut note_passes = 1;
-    let mut totals = Totals::first_guess(doc.sections().len());
+    let mut totals = seed.map_or_else(|| Totals::first_guess(doc.sections().len()), |s| s.0);
     let mut passes = 0;
     let (mut early, mut rewraps) = (EarlyFloats::new(), 0);
     // Output's `PAGEREF`s in the body, text boxes and notes ([`LayoutOptions::output_page_refs`])
@@ -401,6 +405,9 @@ fn layout_memoised(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions
         }
     };
     l.ms = now_ms() - t0;
+    if cache.resumed && incr::verifying() {
+        incr::verify(doc, opts, &l);
+    }
     l
 }
 

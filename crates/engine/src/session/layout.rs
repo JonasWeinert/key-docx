@@ -241,6 +241,12 @@ impl Session {
         if room.is_finite() && room >= 1.0 { room } else { first }
     }
 
+    /// Whether the last layout laid out only what changed since the one before (Key: incremental
+    /// pagination), for benchmarks and tests.
+    pub fn layout_was_incremental(&self) -> bool {
+        self.cache.last_was_incremental()
+    }
+
     /// Invalidate the cached layout (fonts changed etc.).
     pub fn relayout(&mut self) {
         self.layout = Default::default();

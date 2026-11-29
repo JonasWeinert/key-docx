@@ -13,6 +13,7 @@ mod complex;
 mod float_top;
 mod grid;
 mod header_legacy_float;
+mod incremental;
 mod joined;
 mod keep_next_section;
 mod ligature;

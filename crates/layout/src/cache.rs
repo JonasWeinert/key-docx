@@ -32,6 +32,9 @@ pub(crate) struct Key {
     pub(crate) joined: Option<(u32, bool)>,
 }
 
+/// The styles and numbering last hashed for [`env_hash_with`], and their hash.
+pub(crate) type StylesMemo = (Arc<wordcraft_doc::StyleSheet>, Arc<wordcraft_doc::numbering::Numbering>, u64);
+
 /// Memoised paragraph layouts.
 #[derive(Default)]
 pub struct LayoutCache {
@@ -51,6 +54,15 @@ pub struct LayoutCache {
     pub(crate) styleref: Option<(Blocks, u64, Arc<styleref::StyleIndex>)>,
     pub hits: u64,
     pub misses: u64,
+    /// Key: the last pass, for laying the next version of its document out from it
+    /// ([`crate::incr`]).
+    pub(crate) walk: Option<Box<crate::incr::Walk>>,
+    /// Whether the last layout's final pass went on from the one before ([`crate::incr`]), and
+    /// how many paragraph layouts were kept after the last full pass's eviction.
+    pub(crate) resumed: bool,
+    pub(crate) kept_after_full: usize,
+    /// Key: the styles' hash for the environment, while they are shared ([`env_hash_with`]).
+    pub(crate) styles_memo: Option<StylesMemo>,
 }
 
 impl LayoutCache {
@@ -63,11 +75,16 @@ impl LayoutCache {
     pub fn is_empty(&self) -> bool {
         self.paras.is_empty()
     }
+    /// Whether the last layout laid out only what changed since the one before (Key).
+    pub fn last_was_incremental(&self) -> bool {
+        self.resumed
+    }
     pub fn clear(&mut self) {
         self.paras.clear();
         self.measures.clear();
         self.outlines.clear();
         self.styleref = None;
+        self.walk = None;
     }
 
     /// The STYLEREF style index for `doc`, rebuilt only when the body or the styles changed.
@@ -91,8 +108,19 @@ pub(crate) fn hash_of<T: Hash>(t: &T) -> u64 {
     h.finish()
 }
 
-pub(crate) fn env_hash(doc: &Document, opts: &LayoutOptions) -> u64 {
-    let s = serde_json::to_string(&(&doc.styles, &doc.numbering, doc.settings.default_tab, &doc.settings.footnote_format)).unwrap_or_default();
+/// What cached paragraph layouts were made for: the styles, numbering and options that change
+/// them. The styles and numbering are hashed once while they stay the same (shared:
+/// `memo` holds the ones last hashed).
+pub(crate) fn env_hash_with(doc: &Document, opts: &LayoutOptions, memo: &mut Option<StylesMemo>) -> u64 {
+    let styles = match memo {
+        Some((s, n, h)) if Arc::ptr_eq(s, &doc.styles) && Arc::ptr_eq(n, &doc.numbering) => *h,
+        _ => {
+            let h = hash_of(&serde_json::to_string(&(&doc.styles, &doc.numbering)).unwrap_or_default());
+            *memo = Some((doc.styles.clone(), doc.numbering.clone(), h));
+            h
+        }
+    };
+    let s = serde_json::to_string(&(styles, doc.settings.default_tab, &doc.settings.footnote_format)).unwrap_or_default();
     // Outline view lays paragraphs out changed (no indents; plain without text formatting).
     let outline = (opts.view == ViewMode::Outline).then(|| opts.outline.as_ref().is_some_and(|o| o.plain));
     let mut h = std::collections::hash_map::DefaultHasher::new();
