@@ -4424,7 +4424,11 @@ fn layout_is_fast() {
     let _ = layout(&d2, &mut c, &LayoutOptions::default());
     let warm = now_ms() - t1;
     eprintln!("3000 paragraphs, {} pages: cold {cold:.1} ms, warm {warm:.1} ms", l.pages.len());
-    assert!(warm < cold);
+    // Checking incremental layouts against full ones (`WORDCRAFT_VERIFY_INCREMENTAL`) makes the
+    // warm one pay for a full layout too.
+    if !crate::incr::verifying() {
+        assert!(warm < cold);
+    }
 }
 
 #[test]
