@@ -6,9 +6,10 @@
 //! ([`wordcraft_proof::words`]), what the File › Options › Proofing choices skip, and grammar.
 //! Words in Key's user dictionary and its Ignore All list are right in every language, as they
 //! are in craft-proof's. Layout never waits for it: a word it hasn't answered yet is unmarked
-//! and its paragraph's layout is marked [`crate::ParaLayout::proof_pending`], so
-//! [`crate::LayoutCache::drop_pending_proofing`] can lay just those paragraphs out again once
-//! the answers are in. Commands (F7, the issues list, suggestions) wait for the answers.
+//! and its paragraph's layout keeps it ([`crate::ParaLayout::proof_waiting`]), so
+//! [`crate::LayoutCache::reproof_answered`] can give just those paragraphs their marks once the
+//! answers are in, without laying them out again (marks move no line), and the next incremental
+//! layout places them. Commands (F7, the issues list, suggestions) wait for the answers.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,10 +112,43 @@ pub fn suggest_in(word: &str, max: usize, lang: ProofLang) -> Vec<String> {
     wordcraft_proof::suggest_in(word, max, lang)
 }
 
+/// Words a paragraph's proofing waits for the provider's answer about, with their languages.
+pub type WaitingWords = Vec<(ProofLang, Box<str>)>;
+
+/// What a paragraph's proofing waits for, and what it was proofed with, so it can be proofed
+/// again by itself ([`crate::LayoutCache::reproof_answered`]).
+#[derive(Clone, Debug)]
+pub struct Waiting {
+    pub(crate) words: WaitingWords,
+    pub(crate) runs: Vec<crate::para::ProofRun>,
+    pub(crate) opts: crate::ProofOptions,
+    pub(crate) typing: Option<(usize, usize)>,
+    pub(crate) list_item: bool,
+}
+
+impl Waiting {
+    /// What waits, if any word does.
+    pub(crate) fn of(
+        words: WaitingWords,
+        runs: &[crate::para::ProofRun],
+        opts: crate::ProofOptions,
+        typing: Option<(usize, usize)>,
+        list_item: bool,
+    ) -> Option<Box<Waiting>> {
+        (!words.is_empty()).then(|| Box::new(Waiting { words, runs: runs.to_vec(), opts, typing, list_item }))
+    }
+}
+
 /// The spelling issues the provider finds in `text` (each word in `lang_at(its start)`), leaving
-/// out words overlapping `skipped` (sorted byte ranges), and whether any word is still unanswered.
-pub(crate) fn issues(text: &str, lang_at: impl Fn(usize) -> ProofLang, opts: &Options, skipped: &[(usize, usize)], wait: bool) -> (Vec<Issue>, bool) {
-    let Some(p) = provider() else { return (Vec::new(), false) };
+/// out words overlapping `skipped` (sorted byte ranges), and the words still unanswered.
+pub(crate) fn issues(
+    text: &str,
+    lang_at: impl Fn(usize) -> ProofLang,
+    opts: &Options,
+    skipped: &[(usize, usize)],
+    wait: bool,
+) -> (Vec<Issue>, WaitingWords) {
+    let Some(p) = provider() else { return (Vec::new(), Vec::new()) };
     let mut asked: Vec<(ProofLang, Vec<(usize, usize)>)> = Vec::new();
     {
         let mut w = words().lock().unwrap_or_else(PoisonError::into_inner);
@@ -135,7 +169,7 @@ pub(crate) fn issues(text: &str, lang_at: impl Fn(usize) -> ProofLang, opts: &Op
         }
     }
     let mut out = Vec::new();
-    let mut pending = false;
+    let mut waiting = Vec::new();
     for (lang, spans) in asked {
         let list: Vec<&str> = spans.iter().filter_map(|&(a, b)| text.get(a..b)).collect();
         let answers = p.check(lang, &list, wait);
@@ -145,11 +179,23 @@ pub(crate) fn issues(text: &str, lang_at: impl Fn(usize) -> ProofLang, opts: &Op
                     out.push(Issue { start: a, end: b, kind: IssueKind::Spelling, message: message(lang).into(), suggestions: Vec::new(), lang })
                 }
                 Some(false) => {}
-                None => pending = true,
+                None => waiting.extend(text.get(a..b).map(|w| (lang, Box::from(w)))),
             }
         }
     }
-    (out, pending)
+    (out, waiting)
+}
+
+/// Whether the provider has answered every one of `words` now (it isn't asked to wait).
+pub(crate) fn answered(words: &WaitingWords) -> bool {
+    let Some(p) = provider() else { return true };
+    let mut langs: Vec<ProofLang> = words.iter().map(|w| w.0).collect();
+    langs.sort_unstable();
+    langs.dedup();
+    langs.into_iter().all(|lang| {
+        let list: Vec<&str> = words.iter().filter(|w| w.0 == lang).map(|w| &*w.1).collect();
+        p.check(lang, &list, false).iter().all(Option::is_some)
+    })
 }
 
 /// Whether bytes `a..b` overlap one of `skipped` (sorted, not overlapping).
@@ -246,10 +292,12 @@ mod tests {
         let text = "Das Hausq und www.Bergq.de BAUMQ Wald2q Feldq";
         let de = |_| ProofLang::De;
         // First look: nothing known yet, so nothing marked and the paragraph is pending.
-        let (first, pending) = issues(text, de, &Options::default(), &[], false);
-        assert!(first.is_empty() && pending);
+        let (first, waiting) = issues(text, de, &Options::default(), &[], false);
+        assert!(first.is_empty() && waiting.len() == 4, "{waiting:?}");
+        assert!(answered(&waiting), "asked once, it knows them now");
         // Answered now: the misspelled words, not the address, capitals or words with digits.
-        let (found, pending) = issues(text, de, &Options::default(), &[], false);
+        let (found, waiting) = issues(text, de, &Options::default(), &[], false);
+        let pending = !waiting.is_empty();
         let marked: Vec<&str> = found.iter().filter_map(|i| text.get(i.start..i.end)).collect();
         assert_eq!((marked, pending), (vec!["Hausq", "Feldq"], false));
         assert_eq!(found[0].message, "Möglicher Rechtschreibfehler");

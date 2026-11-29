@@ -46,8 +46,8 @@ pub fn paragraph_issues(
 }
 
 /// [`paragraph_issues`], leaving the provider's spelling out of `typing` (the word being typed),
-/// and whether a word is still waiting for the provider's answer (without `wait` it isn't asked
-/// to answer now: layout never waits).
+/// and the words still waiting for the provider's answer (without `wait` it isn't asked to answer
+/// now: layout never waits).
 fn paragraph_issues_with(
     p: &Paragraph,
     runs: &[ProofRun],
@@ -55,9 +55,9 @@ fn paragraph_issues_with(
     (grammar, list_item): (bool, bool),
     typing: Option<(usize, usize)>,
     wait: bool,
-) -> (Vec<wordcraft_proof::Issue>, bool) {
+) -> (Vec<wordcraft_proof::Issue>, crate::spelling::WaitingWords) {
     if p.text.trim().is_empty() || p.text.len() > 100_000 {
-        return (Vec::new(), false);
+        return (Vec::new(), Vec::new());
     }
     let text = proof_text(p);
     let spans: Vec<(std::ops::Range<usize>, wordcraft_proof::ProofLang)> = runs.iter().map(|r| (r.range.clone(), r.lang)).collect();
@@ -68,15 +68,15 @@ fn paragraph_issues_with(
         unchecked.push((a, b));
         unchecked.sort_unstable();
     }
-    let (more, pending) = crate::spelling::issues(&text, |i| lang_at(runs, i), spelling, &unchecked, wait);
+    let (more, waiting) = crate::spelling::issues(&text, |i| lang_at(runs, i), spelling, &unchecked, wait);
     if !more.is_empty() {
         issues.extend(more);
         issues.sort_by_key(|i| (i.start, i.end));
     }
     if skipped.is_empty() {
-        return (issues, pending);
+        return (issues, waiting);
     }
-    (issues.into_iter().filter(|i| !overlaps(&skipped, i.start, i.end)).collect(), pending)
+    (issues.into_iter().filter(|i| !overlaps(&skipped, i.start, i.end)).collect(), waiting)
 }
 
 /// The byte ranges of the runs left unchecked, in order, those that overlap merged: their
@@ -110,21 +110,21 @@ pub fn is_list_item(doc: &Document, p: &Paragraph) -> bool {
 }
 
 /// Spelling and grammar issues as squiggles (start, end, is grammar), less spelling issues
-/// overlapping `typing`, and whether the spelling provider still owes answers ([`crate::spelling`]).
-pub(super) fn proof_issues(
+/// overlapping `typing`, and the words the spelling provider still owes answers about ([`crate::spelling`]).
+pub(crate) fn proof_issues(
     p: &Paragraph,
     runs: &[ProofRun],
     opts: &crate::ProofOptions,
     typing: Option<(usize, usize)>,
     list_item: bool,
-) -> (Vec<(usize, usize, bool)>, bool) {
-    let (issues, pending) = paragraph_issues_with(p, runs, &opts.spelling, (opts.grammar, list_item), typing, false);
+) -> (Vec<(usize, usize, bool)>, crate::spelling::WaitingWords) {
+    let (issues, waiting) = paragraph_issues_with(p, runs, &opts.spelling, (opts.grammar, list_item), typing, false);
     let marks = issues
         .into_iter()
         .map(|i| (i.start, i.end, i.kind == wordcraft_proof::IssueKind::Grammar))
         .filter(|&(a, b, grammar)| grammar || !typing.is_some_and(|(s, e)| a < e && s < b))
         .collect();
-    (marks, pending)
+    (marks, waiting)
 }
 
 /// Text for proofing with the same byte offsets: inline objects and tracked deletions become

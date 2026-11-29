@@ -1245,8 +1245,13 @@ fn a_spelling_provider_marks_words_once_it_has_answered() {
 
     let provider = Arc::new(Provider { answered: AtomicBool::new(false) });
     wordcraft_layout::spelling::set_provider(Some(provider.clone()));
-    let mut s = Session::new(Document::from_text("Ein Hausq steht im Wald.\nDer Baum ist alt."));
-    s.run("review.language", &json!({"lang": "de-DE", "scope": "document"})).unwrap();
+    // Pages of English (spelled at once), German waiting for the provider on the third page.
+    let english = "The quiet river runs past the old mill and the green fields.\n".repeat(120);
+    let mut s = Session::new(Document::from_text(&format!("{english}Ein Hausq steht im Wald.\nDer Baum ist alt.\n{english}")));
+    s.sel = crate::Selection { anchor: wordcraft_doc::Pos::body(120, 0), focus: wordcraft_doc::Pos::body(121, 17) };
+    s.run("review.language", &json!({"lang": "de-DE"})).unwrap();
+    s.sel = crate::Selection::caret(wordcraft_doc::Pos::body(0, 0));
+    assert!(s.layout().pages.len() > 4);
     assert!(marks(&mut s).is_empty(), "nothing is known yet");
     // The commands wait for the answers.
     let issues = s.run("review.issues", &json!({})).unwrap();
@@ -1254,9 +1259,17 @@ fn a_spelling_provider_marks_words_once_it_has_answered() {
     assert_eq!(words, ["Hausq"]);
     assert_eq!(issues[0]["suggestions"], json!(["Haus"]));
     assert_eq!(issues[0]["message"], "Möglicher Rechtschreibfehler");
-    // Answered: only the paragraph that waited is laid out again.
+    // Answered: only the paragraph that waited is laid out again, incrementally, and the pages
+    // are the ones a full layout makes.
     provider.answered.store(true, Ordering::SeqCst);
     assert!(s.refresh_proofing());
+    assert_eq!(marks(&mut s), [(4, 9, false)]);
+    assert!(s.layout_was_incremental(), "the refresh went through incremental layout");
+    let pages = s.layout().pages.clone();
+    s.relayout();
+    let full = s.layout();
+    assert_eq!(pages.len(), full.pages.len());
+    assert!(pages.iter().zip(&full.pages).all(|(a, b)| a.items.len() == b.items.len()));
     assert_eq!(marks(&mut s), [(4, 9, false)]);
     assert!(!s.refresh_proofing(), "nothing waits any more");
     s.run("review.ignoreAll", &json!({"word": "Hausq"})).unwrap();

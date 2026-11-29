@@ -247,11 +247,11 @@ impl Session {
         self.cache.last_was_incremental()
     }
 
-    /// Key: lays the paragraphs whose words were waiting for the spelling provider
-    /// (`wordcraft_layout::spelling`) out again at the next layout, with its answers; the others
-    /// keep their layouts. Whether there were any.
+    /// Key: lays the paragraphs whose words waited for the spelling provider
+    /// (`wordcraft_layout::spelling`) and are answered now out again at the next layout, through
+    /// incremental layout (the others keep their layouts and pages). Whether there were any.
     pub fn refresh_proofing(&mut self) -> bool {
-        let dropped = self.cache.drop_pending_proofing();
+        let dropped = self.cache.reproof_answered(&self.doc) > 0;
         if dropped {
             self.layout = Default::default();
         }
