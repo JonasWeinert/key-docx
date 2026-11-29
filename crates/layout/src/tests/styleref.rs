@@ -180,6 +180,9 @@ fn style_index_is_reused_until_the_body_or_styles_change() {
     let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
     p.text = "Openings".into();
     p.runs = vec![wordcraft_doc::para::Run { len: p.text.len(), props: Default::default() }];
+    // An edit gives the paragraph a new revision (layouts are cached by it), as the edit
+    // commands do.
+    p.touch();
     let after = pages(&d, &mut c);
     assert!(!Arc::ptr_eq(&first, &index(&c)), "an edited heading rebuilds it");
     assert!(after[0].iter().any(|t| t.contains("Openings")), "{after:?}");
