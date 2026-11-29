@@ -291,6 +291,42 @@ pub fn render_region(doc: &Document, page: &Page, w: u32, h: u32, view: Affine, 
 
 /// [`render_region`] with an explicit pixel cap (a small one in tests).
 fn render_region_capped(doc: &Document, page: &Page, w: u32, h: u32, view: Affine, opts: &RenderOptions, max_pixels: u64) -> Rendered {
+    render_region_layers(doc, page, &page_layers(doc, page, &opts.display), (w, h), view, opts, max_pixels)
+}
+
+/// The page's draw items as [`page_layers`] makes them for `opts` (Key: tiles of one page share
+/// them, see [`render_area_layers`]).
+pub fn page_draw_layers(doc: &Document, page: &Page, opts: &RenderOptions) -> [(f32, Vec<Draw>); 2] {
+    page_layers(doc, page, &opts.display)
+}
+
+/// [`render_area`] from the page's draw items made already ([`page_draw_layers`] with the same
+/// `opts`): the tiles of a page build them once.
+pub fn render_area_layers(
+    doc: &Document,
+    page: &Page,
+    layers: &[(f32, Vec<Draw>)],
+    area: wordcraft_geom::Rect,
+    scale: f32,
+    opts: &RenderOptions,
+) -> Rendered {
+    let wordcraft_geom::Rect { x, y, w, h } = area;
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let pw = ((w * scale).ceil() as u32).clamp(1, MAX_SIDE);
+    let ph = ((h * scale).ceil() as u32).clamp(1, MAX_SIDE);
+    let view = Affine::scale(scale as f64) * Affine::translate((-x as f64, -y as f64));
+    render_region_layers(doc, page, layers, (pw, ph), view, opts, wordcraft_geom::MAX_RASTER_PIXELS)
+}
+
+fn render_region_layers(
+    doc: &Document,
+    page: &Page,
+    layers: &[(f32, Vec<Draw>)],
+    (w, h): (u32, u32),
+    view: Affine,
+    opts: &RenderOptions,
+    max_pixels: u64,
+) -> Rendered {
     let (w, h) = (w.clamp(1, MAX_SIDE), h.clamp(1, MAX_SIDE));
     let (cw, ch) = wordcraft_geom::fit_pixels(w, h, max_pixels);
     // Over the cap the whole picture is drawn smaller, not cropped.
@@ -308,12 +344,12 @@ fn render_region_capped(doc: &Document, page: &Page, w: u32, h: u32, view: Affin
         draw_watermark(&mut ctx, view, page, wm, opts);
     }
     // A dimmed layer is drawn whole, then faded once, so its overlaps don't darken.
-    for (alpha, items) in page_layers(doc, page, &opts.display) {
-        let faded = alpha < 1.0 && !items.is_empty();
+    for (alpha, items) in layers {
+        let (alpha, faded) = (*alpha, *alpha < 1.0 && !items.is_empty());
         if faded {
             ctx.push_opacity_layer(alpha);
         }
-        for it in &items {
+        for it in items {
             draw(&mut ctx, doc, it, view, &visible, opts);
         }
         if faded {
