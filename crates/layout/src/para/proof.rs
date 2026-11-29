@@ -63,6 +63,7 @@ fn paragraph_issues_with(
     let spans: Vec<(std::ops::Range<usize>, wordcraft_proof::ProofLang)> = runs.iter().map(|r| (r.range.clone(), r.lang)).collect();
     let skipped = skipped_ranges(runs);
     let mut issues = wordcraft_proof::check_text_with(&text, &spans, spelling, grammar, list_item);
+    crate::spelling::drop_replaced(&mut issues);
     let mut unchecked = skipped.clone();
     if let Some((a, b)) = typing {
         unchecked.push((a, b));

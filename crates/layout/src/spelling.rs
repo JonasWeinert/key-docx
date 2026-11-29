@@ -27,6 +27,12 @@ pub trait SpellingProvider: Send + Sync {
     fn check(&self, lang: ProofLang, words: &[&str], wait: bool) -> Vec<Option<bool>>;
     /// Suggestions for a misspelled word, best first, at most `max` (may block).
     fn suggest(&self, lang: ProofLang, word: &str, max: usize) -> Vec<String>;
+    /// Whether it spells `lang` instead of craft-proof even where craft-proof has a dictionary
+    /// (English, the Language packs' languages): craft-proof's spelling issues in `lang` are
+    /// dropped and the provider's taken. Grammar stays craft-proof's. Default: never.
+    fn replaces(&self, _lang: ProofLang) -> bool {
+        false
+    }
 }
 
 static PROVIDER: RwLock<Option<Arc<dyn SpellingProvider>>> = RwLock::new(None);
@@ -76,10 +82,11 @@ impl Words {
     /// Whether the provider spells `lang`: a language craft-proof has no dictionary for now.
     fn covers(&mut self, p: &dyn SpellingProvider, lang: ProofLang) -> bool {
         *self.covered.entry(lang).or_insert_with(|| {
-            !lang.is_english()
-                && lang != ProofLang::Other
-                && (!lang.is_proofed() || wordcraft_proof::missing_dictionary(Some(&lang.tag())).is_some())
-                && p.spells(lang)
+            lang != ProofLang::Other
+                && (p.replaces(lang)
+                    || (!lang.is_english()
+                        && (!lang.is_proofed() || wordcraft_proof::missing_dictionary(Some(&lang.tag())).is_some())
+                        && p.spells(lang)))
         })
     }
 
@@ -110,6 +117,19 @@ pub fn suggest_in(word: &str, max: usize, lang: ProofLang) -> Vec<String> {
         }
     }
     wordcraft_proof::suggest_in(word, max, lang)
+}
+
+/// Takes out of `issues` craft-proof's spelling issues in the languages the provider spells
+/// instead of it ([`SpellingProvider::replaces`]).
+pub(crate) fn drop_replaced(issues: &mut Vec<Issue>) {
+    if let Some(p) = provider() {
+        drop_replaced_by(p.as_ref(), issues);
+    }
+}
+
+fn drop_replaced_by(p: &dyn SpellingProvider, issues: &mut Vec<Issue>) {
+    let mut replaced: HashMap<ProofLang, bool> = HashMap::new();
+    issues.retain(|i| i.kind != IssueKind::Spelling || !*replaced.entry(i.lang).or_insert_with(|| p.replaces(i.lang)));
 }
 
 /// Words a paragraph's proofing waits for the provider's answer about, with their languages.
@@ -313,5 +333,41 @@ mod tests {
         assert!(issues("Hausq", |_| ProofLang::En, &Options::default(), &[], true).0.is_empty());
         set_provider(None);
         assert!(issues(text, de, &Options::default(), &[], true).0.is_empty());
+    }
+
+    /// Spells every language in place of craft-proof: words ending in `q` are wrong.
+    struct Everything;
+
+    impl SpellingProvider for Everything {
+        fn spells(&self, _: ProofLang) -> bool {
+            true
+        }
+        fn check(&self, _: ProofLang, words: &[&str], _: bool) -> Vec<Option<bool>> {
+            words.iter().map(|w| Some(w.ends_with('q'))).collect()
+        }
+        fn suggest(&self, _: ProofLang, word: &str, _: usize) -> Vec<String> {
+            vec![word.trim_end_matches('q').to_string()]
+        }
+        fn replaces(&self, _: ProofLang) -> bool {
+            true
+        }
+    }
+
+    /// Not installed (the provider is process-wide and other layout tests spell English).
+    #[test]
+    fn a_provider_can_spell_english_in_place_of_craft_proof() {
+        let fake = Fake { seen: Mutex::default() };
+        let (mut everything, mut beside) = (Words::default(), Words::default());
+        // A provider that replaces craft-proof covers English and the pack languages; one beside
+        // it covers neither.
+        assert!(everything.covers(&Everything, ProofLang::En) && everything.covers(&Everything, ProofLang::from_tag(Some("es-ES"))));
+        assert!(!beside.covers(&fake, ProofLang::En) && !everything.covers(&Everything, ProofLang::Other));
+        // craft-proof's spelling issues in a replaced language go; its grammar stays.
+        let issue = |kind| Issue { start: 0, end: 4, kind, message: String::new(), suggestions: Vec::new(), lang: ProofLang::En };
+        let mut found = vec![issue(IssueKind::Spelling), issue(IssueKind::Grammar)];
+        drop_replaced_by(&fake, &mut found);
+        assert_eq!(found.len(), 2, "a provider that doesn't replace leaves craft-proof's issues");
+        drop_replaced_by(&Everything, &mut found);
+        assert_eq!(found.iter().map(|i| i.kind).collect::<Vec<_>>(), [IssueKind::Grammar]);
     }
 }
