@@ -7,6 +7,19 @@ pub(super) fn style_id(s: &Session, name: &str) -> Result<String, CmdError> {
     s.doc.styles.find(name).map(|x| x.id.clone()).ok_or_else(|| CmdError::Params(format!("no style `{name}`")))
 }
 
+/// [`style_id`] for a style about to be applied or changed: a built-in style the document doesn't
+/// define yet (`TOC 1` without a table of contents) is added first, as Word adds a latent style
+/// the first time it is used. Documents that never use it don't get it.
+pub(super) fn used_style_id(s: &mut Session, name: &str) -> Result<String, CmdError> {
+    if let Ok(id) = style_id(s, name) {
+        return Ok(id);
+    }
+    if wordcraft_doc::StyleSheet::builtin().find(name).is_none() {
+        return style_id(s, name);
+    }
+    Arc::make_mut(&mut s.doc.styles).find_or_add_builtin(name).ok_or_else(|| CmdError::Params(format!("no style `{name}`")))
+}
+
 /// Apply Styles. Pure itself: with a `style` it runs `para.style` as its own command (so undo,
 /// protection, macro recording and Repeat see a real edit); without one it only shows the
 /// styles pane, which is view state and never an edit.
@@ -24,7 +37,7 @@ pub(super) fn apply_styles(s: &mut Session, v: &Value) -> CmdResult {
 
 pub(super) fn apply_style(s: &mut Session, v: &Value) -> CmdResult {
     let name = p::req_str(v, "style")?;
-    let id = style_id(s, name)?;
+    let id = used_style_id(s, name)?;
     let kind = s.doc.styles.get(&id).map(|x| x.kind).unwrap_or_default();
     if kind == StyleKind::Character {
         return crate::cmd::format::apply(s, &|c| c.style = Some(id.clone()));
@@ -109,7 +122,7 @@ pub(super) fn create_style(s: &mut Session, v: &Value) -> CmdResult {
 
 /// Modify a style's character and paragraph formatting, display name or next-paragraph style.
 pub(super) fn modify_style(s: &mut Session, v: &Value) -> CmdResult {
-    let id = style_id(s, p::req_str(v, "style")?)?;
+    let id = used_style_id(s, p::req_str(v, "style")?)?;
     let chr: Option<CharProps> = v.get("chr").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| CmdError::Params(e.to_string()))?;
     let para: Option<ParaProps> =
         v.get("para").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| CmdError::Params(e.to_string()))?;
@@ -153,7 +166,7 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
     let (a, b) = s.sel.ordered();
     let Some(para) = s.doc.para_at(&a).cloned() else { return sel_result(s) };
     let id = match p::str(v, "style") {
-        Some(n) => style_id(s, n)?,
+        Some(n) => used_style_id(s, n)?,
         None => para.props.style.clone().unwrap_or_else(|| "Normal".into()),
     };
     let sheet = &s.doc.styles;

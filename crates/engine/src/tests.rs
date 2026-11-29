@@ -1,3 +1,28 @@
+/// A built-in style the document doesn't define (TOC 1, in a file without a table of contents)
+/// can be modified and applied, as in Word: it is added on first use, and only then.
+#[test]
+fn a_latent_builtin_style_is_added_on_first_use() {
+    let mut doc = wordcraft_doc::Document::from_text("Entry");
+    Arc::make_mut(&mut doc.styles).styles.retain(|st| !st.id.starts_with("TOC"));
+    let mut s = Session::new(doc);
+    let count = s.doc.styles.styles.len();
+    // Looking at it, or a style no one has, adds nothing.
+    assert!(s.run("styles.modify", &json!({"style": "No Such Style", "chr": {"bold": true}})).is_err());
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "format.bold", json!({}));
+    assert_eq!(s.doc.styles.styles.len(), count, "documents that don't use it don't get it");
+    run(&mut s, "styles.modify", json!({"style": "TOC1", "chr": {"italic": true}}));
+    let toc1 = s.doc.styles.get("TOC1").expect("TOC 1 was added");
+    assert_eq!((toc1.name.as_str(), toc1.chr.italic, toc1.based_on.as_deref()), ("TOC 1", Some(true), Some("Normal")));
+    assert_eq!(s.doc.styles.styles.len(), count + 1, "only TOC 1");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.styles.get("TOC1").is_none(), "undo takes it away again");
+    run(&mut s, "styles.apply", json!({"style": "TOC 2"}));
+    let path = s.doc.para_paths(StoryRef::Body).remove(0);
+    assert_eq!(s.doc.para(StoryRef::Body, &path).unwrap().props.style.as_deref(), Some("TOC2"));
+    assert!(s.doc.styles.get("TOC2").is_some());
+}
+
 // A copy of craft-proof's hand-written Czech fixture (`crates/proof/src/cs/test_dict.rs` in
 // craft-libs, which a dependency's tests can't share); its install helper resolves this parent import.
 use wordcraft_proof::cs::install_dictionary;
