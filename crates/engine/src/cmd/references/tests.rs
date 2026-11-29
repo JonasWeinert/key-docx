@@ -1053,3 +1053,66 @@ fn output_gives_every_reference_its_bookmarks_text() {
     assert_eq!(results, expected);
     assert_eq!(results, ["First target", "Second target", "First target", REFERENCE_NOT_FOUND, "First target"]);
 }
+
+/// Inserting a field updates that field only, as in Word: a stale TOC, SEQ, REF and citation
+/// elsewhere keep their results (and the caret stays after the new field) until an explicit
+/// update, which never rewrites a citation.
+#[test]
+fn inserting_a_field_updates_only_that_field() {
+    use wordcraft_doc::CharProps;
+    let mut s = Session::new(wordcraft_doc::Document::from_text("Kilns\nBookmarked text.\nBody"));
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("styles.apply", &json!({"style": "Heading 1"})).unwrap();
+    s.run("references.toc", &json!({})).unwrap();
+    s.run("select.text", &json!({"text": "Bookmarked"})).unwrap();
+    s.run("insert.bookmark", &json!({"name": "Spot"})).unwrap();
+    s.run("references.sources", &json!({"add": {"tag": "Smi20", "author": "Smith, Ann", "title": "Kilns", "year": "2020"}})).unwrap();
+    // Stale results, as a file can carry them.
+    let stale = |instr: &str, result: &str| InlineObject::Field {
+        instr: instr.into(),
+        result: result.into(),
+        locked: false,
+        dirty: false,
+        code: false,
+        form: String::new(),
+    };
+    let last = s.doc.para_paths(StoryRef::Body).pop().unwrap();
+    for (instr, result) in [("SEQ Figure", "9"), ("REF Spot \\h", "old"), ("CITATION Smi20 \\l 1033", "(Stale)"), ("ADDIN EN.CITE x", "(Smith 2020)")] {
+        let p = s.doc.para_mut(StoryRef::Body, &last).unwrap();
+        let off = p.len();
+        p.insert_object(off, stale(instr, result), &CharProps::default()).unwrap();
+    }
+    // The heading changes: the TOC is stale now.
+    let heading = s.doc.para_paths(StoryRef::Body).into_iter().find(|p| s.doc.para(StoryRef::Body, p).is_some_and(|q| q.plain_text() == "Kilns")).unwrap();
+    s.sel = crate::Selection::caret(Pos::new(StoryRef::Body, heading, 0));
+    s.run("text.insert", &json!({"text": "Hot "})).unwrap();
+    assert!(s.doc.plain_text(StoryRef::Body).contains("Hot Kilns"), "{:?}", s.doc.plain_text(StoryRef::Body));
+    let before: Vec<_> = s.doc.body.clone();
+    let before_fields = fields(&s);
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("insert.field", &json!({"instr": "PAGE"})).unwrap();
+    s.run("insert.field", &json!({"instr": "REF Spot"})).unwrap();
+    s.run("insert.field", &json!({"instr": "SEQ Figure"})).unwrap();
+    let end = s.sel.focus.clone();
+    assert_eq!(end.path, last, "the caret stays after the new fields");
+    assert_eq!(s.doc.body.len(), before.len(), "no TOC entries came or went");
+    for (i, (a, b)) in before.iter().zip(s.doc.body.iter()).enumerate() {
+        if Path::top(i) != last {
+            assert!(std::sync::Arc::ptr_eq(a, b) || a == b, "paragraph {i} changed");
+        }
+    }
+    let after = fields(&s);
+    assert_eq!(after[..before_fields.len()], before_fields[..], "the fields that were there keep their results");
+    let new = &after[before_fields.len()..];
+    assert_eq!(new[1], ("REF Spot".to_string(), "Bookmarked".to_string()), "the new REF has its result");
+    assert_eq!(new[2], ("SEQ Figure".to_string(), "2".to_string()), "the new SEQ counts the one before it");
+    // An explicit update renumbers and refreshes, but the citations stay as they are.
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("references.updateFields", &json!({})).unwrap();
+    let updated = fields(&s);
+    assert!(updated.contains(&("SEQ Figure".to_string(), "1".to_string())), "{updated:?}");
+    assert!(updated.contains(&("REF Spot \\h".to_string(), "Bookmarked".to_string())), "{updated:?}");
+    assert!(updated.contains(&("CITATION Smi20 \\l 1033".to_string(), "(Stale)".to_string())), "{updated:?}");
+    assert!(updated.contains(&("ADDIN EN.CITE x".to_string(), "(Smith 2020)".to_string())), "{updated:?}");
+    assert_eq!(s.doc.plain_text(StoryRef::Body).matches("Hot Kilns").count(), 2, "the TOC follows the heading");
+}

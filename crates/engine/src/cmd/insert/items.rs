@@ -376,8 +376,11 @@ pub(super) fn field(s: &mut Session, v: &Value) -> CmdResult {
     let at = delete_selection(s)?;
     let end =
         s.doc.insert_object(&at, InlineObject::Field { instr, result, locked: false, dirty: false, code: false, form: String::new() }, &props)?;
-    s.sel = Selection::caret(end);
-    let _ = crate::cmd::references::update_fields(s);
+    s.sel = Selection::caret(end.clone());
+    // Only the new field gets its result, as in Word: the document's others (a TOC, PAGEREFs,
+    // citations) keep theirs until an explicit update.
+    let field_at = wordcraft_doc::Pos { off: end.off.saturating_sub(wordcraft_doc::para::OBJ.len_utf8()), ..end };
+    let _ = crate::cmd::references::update_field_at(s, &field_at);
     sel_result(s)
 }
 

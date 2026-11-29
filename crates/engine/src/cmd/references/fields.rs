@@ -365,14 +365,37 @@ fn bookmark_page_pos(doc: &wordcraft_doc::Document, name: &str, pos: Pos) -> Pos
     pos
 }
 
-/// [`update_fields`], or with `all` the whole document: the body (with SEQ, citations and TOC) and
-/// every part story, wherever the caret is (what printing needs).
+/// [`update_fields`], or with `all` the whole document: the body (with SEQ, generated lists and
+/// TOC) and every part story, wherever the caret is (what printing needs). Citations (Word's
+/// `CITATION`, Zotero, Mendeley, EndNote fields) keep their results.
 pub fn update_fields_in(s: &mut Session, all: bool) -> Result<(), CmdError> {
-    let caret_story = s.sel.focus.story;
-    let in_body = all || caret_story == StoryRef::Body;
-    if in_body {
-        update_seq(s)?;
+    update_fields_where(s, all, None)
+}
+
+/// Update only the simple field at `at`, as Word does with a field it has just inserted or whose
+/// code was edited: every other field (TOC, PAGEREF, SEQ, citations) keeps its result until an
+/// explicit update. Nothing happens when no unlocked simple field is there.
+pub fn update_field_at(s: &mut Session, at: &Pos) -> Result<(), CmdError> {
+    let Some(p) = s.doc.para(at.story, &at.path) else { return Ok(()) };
+    let Some(k) = p.objects_with_offsets().position(|(off, _)| off == at.off) else { return Ok(()) };
+    let Some(InlineObject::Field { instr, locked: false, .. }) = p.objects.get(k) else { return Ok(()) };
+    let only = (at.story, at.path.clone(), k);
+    let mine = |r: &FieldResult| r.0 == only.0 && r.1 == only.1 && r.2 == only.2;
+    match wordcraft_layout::fields::field_name(instr).as_str() {
+        "SEQ" => {
+            let r = seq_results(&s.doc).into_iter().filter(mine).collect();
+            apply_results(&mut s.doc, r)
+        }
+        "STYLEREF" => {
+            let r = styleref_results(&s.doc).into_iter().filter(mine).collect();
+            apply_results(&mut s.doc, r)
+        }
+        _ => update_fields_where(s, false, Some(&only)),
     }
+}
+
+/// The page each bookmark starts on (number and format), as PAGEREF shows it.
+fn bookmark_pages(s: &mut Session) -> std::collections::HashMap<String, (u32, NumFormat)> {
     let mut pages: std::collections::HashMap<String, (u32, NumFormat)> = Default::default();
     let formats = page_formats(s);
     let marks = s.doc.bookmarks();
@@ -382,6 +405,23 @@ pub fn update_fields_in(s: &mut Session, all: bool) -> Result<(), CmdError> {
         let page_info = page_at(&l, &formats, &pos).map_or((1, NumFormat::Decimal), |(_, n, fmt)| (n, fmt));
         pages.entry(name).or_insert(page_info);
     }
+    pages
+}
+
+/// [`update_fields_in`]; with `only` (a story, paragraph and object index) just that field, and
+/// no SEQ numbering, generated lists or TOC.
+fn update_fields_where(s: &mut Session, all: bool, only: Option<&(StoryRef, Path, usize)>) -> Result<(), CmdError> {
+    let caret_story = only.map_or(s.sel.focus.story, |o| o.0);
+    let in_body = all || caret_story == StoryRef::Body;
+    if in_body && only.is_none() {
+        update_seq(s)?;
+    }
+    // Page numbers need a layout: only when a PAGEREF is to be updated.
+    let only_name = only.and_then(|(st, path, k)| match s.doc.para(*st, path).and_then(|p| p.objects.get(*k)) {
+        Some(InlineObject::Field { instr, .. }) => Some(wordcraft_layout::fields::field_name(instr)),
+        _ => None,
+    });
+    let pages = if only_name.as_deref().is_none_or(|n| n == "PAGEREF") { bookmark_pages(s) } else { Default::default() };
     let stories: Vec<StoryRef> =
         if all { std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|k| StoryRef::Part(*k))).collect() } else { vec![caret_story] };
     // The document properties as the fields read and set them (`SUBJECT "New subject"`): a field
@@ -394,6 +434,10 @@ pub fn update_fields_in(s: &mut Session, all: bool) -> Result<(), CmdError> {
     // SET <name> "<text>" (ECMA-376 §17.16.5.58): the values it gives, which REF <name> shows; a
     // REF before the SET shows the last value set, as Word's bookmark does after an update.
     let last_set = set_values(s, &paths);
+    let paths = match only {
+        Some((st, path, _)) => vec![(*st, path.clone())],
+        None => paths,
+    };
     let mut set: std::collections::HashMap<String, String> = Default::default();
     for (story, path) in paths {
         let Some(p) = s.doc.para(story, &path) else { continue };
@@ -403,6 +447,9 @@ pub fn update_fields_in(s: &mut Session, all: bool) -> Result<(), CmdError> {
         let mut updates: Vec<(usize, String)> = Vec::new();
         for (k, o) in p.objects.iter().enumerate() {
             let InlineObject::Field { instr, locked: false, .. } = o else { continue };
+            if only.is_some_and(|o| o.2 != k) {
+                continue;
+            }
             // A table formula reads the cells around its own cell again.
             if instr.trim_start().starts_with('=') {
                 if let Some((tp, r, c)) = path.cell()
@@ -520,10 +567,12 @@ pub fn update_fields_in(s: &mut Session, all: bool) -> Result<(), CmdError> {
         }
         para.touch();
     }
-    if !in_body {
+    if !in_body || only.is_some() {
         return Ok(());
     }
-    crate::cmd::citations::update_citations(s)?;
+    // Citations are the reference manager's (or Word's source manager's): an update never
+    // rewrites them. Bibliographies and other generated lists are rebuilt.
+    crate::cmd::citations::update_generated(s)?;
     update_toc(s)
 }
 

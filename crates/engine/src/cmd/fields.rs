@@ -149,7 +149,7 @@ pub fn show_results(s: &mut Session) -> Result<(), CmdError> {
     Ok(())
 }
 
-/// Set the selected field's code (the first one, when several are selected), then update fields
+/// Set the selected field's code (the first one, when several are selected), then update it
 /// so its result follows.
 fn set_code(s: &mut Session, v: &Value) -> CmdResult {
     let code = p::req_str(v, "code")?.trim().to_string();
@@ -161,7 +161,12 @@ fn set_code(s: &mut Session, v: &Value) -> CmdResult {
         InlineObject::Field { instr, .. } | InlineObject::FieldStart { instr, .. } => *instr = code.clone(),
         _ => {}
     })?;
-    super::references::update_fields(s)?;
+    // A simple field's result follows its new code; the document's other fields keep theirs.
+    if f.end.is_none() {
+        super::references::update_field_at(s, &f.at)?;
+    } else {
+        super::references::update_fields(s)?;
+    }
     Ok(json!({"instr": code}))
 }
 
