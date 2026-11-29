@@ -31,7 +31,7 @@ pub(crate) use select::{extend_selection, grow_select_all, select_cell_first, se
 use select::{select_cells, select_column};
 pub use structure::split_targets;
 pub(super) use structure::{col, row};
-use structure::{del_col, del_row, del_table, merge, split, split_table};
+use structure::{del_col, del_row, del_table, insert_cells, merge, split, split_table};
 pub(super) use structure::{delete_table_at, selected_table};
 
 fn in_table(s: &Session) -> Option<&'static str> {
@@ -45,6 +45,8 @@ pub fn specs() -> Vec<CommandSpec> {
         t(CommandSpec::new("table.insertRowBelow", "Insert Below", "Table Layout › Rows & Columns", |s, _| row(s, true))),
         t(CommandSpec::new("table.insertColumnLeft", "Insert Left", "Table Layout › Rows & Columns", |s, _| col(s, false))),
         t(CommandSpec::new("table.insertColumnRight", "Insert Right", "Table Layout › Rows & Columns", |s, _| col(s, true))),
+        t(CommandSpec::new("table.insertCells", "Insert Cells", "Table Layout › Rows & Columns", insert_cells)
+            .params(r#"{"shift"?: "right" (new cells before the selected ones; the row's cells move right) | "down" (default) | "row" (entire rows above) | "column" (entire columns to the left)}"#)),
         t(CommandSpec::new("table.deleteRow", "Delete Rows", "Table Layout › Rows & Columns › Delete", del_row)),
         t(CommandSpec::new("table.deleteColumn", "Delete Columns", "Table Layout › Rows & Columns › Delete", del_col)),
         t(CommandSpec::new("table.deleteTable", "Delete Table", "Table Layout › Rows & Columns › Delete", del_table)),

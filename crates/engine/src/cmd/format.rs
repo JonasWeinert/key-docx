@@ -908,8 +908,12 @@ pub fn state(s: &Session) -> Value {
         "bold": all.iter().all(shown_bold),
         "italic": all.iter().all(shown_italic),
         "underline": all.iter().all(|r| r.underline != Underline::None),
+        // The underline's style (`single`, `double`, `wave`… as `format.underline` takes it);
+        // null when mixed.
+        "underlineStyle": same(&|r| serde_json::to_value(r.underline).unwrap_or(Value::Null)),
         "underlineColor": same(&|r| json!(r.underline_color.map_or_else(|| "auto".to_string(), |c| c.hex()))),
         "strike": all.iter().all(|r| r.strike),
+        "doubleStrike": all.iter().all(|r| r.double_strike),
         "border": all.iter().all(|r| r.border.is_some()),
         "subscript": all.iter().all(|r| r.vert_align == VertAlign::Subscript),
         "superscript": all.iter().all(|r| r.vert_align == VertAlign::Superscript),
@@ -1040,6 +1044,29 @@ fn enclose(s: &mut Session, v: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::convert;
+
+    #[test]
+    fn the_state_names_the_underline_style_and_double_strikethrough() {
+        use serde_json::json;
+        let mut s = crate::Session::new(wordcraft_doc::Document::new());
+        let run = |s: &mut crate::Session, id: &str, v: serde_json::Value| {
+            s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        };
+        run(&mut s, "text.insert", json!({"text": "Kiln glaze"}));
+        run(&mut s, "select.all", json!({}));
+        run(&mut s, "format.underline", json!({"style": "wave"}));
+        run(&mut s, "format.set", json!({"props": {"doubleStrike": true}}));
+        let st = super::state(&s);
+        assert_eq!((st["underline"].as_bool(), st["underlineStyle"].as_str(), st["doubleStrike"].as_bool()), (Some(true), Some("wave"), Some(true)));
+        // Part of it double underlined: across both the style is mixed.
+        run(&mut s, "caret.set", json!({"pos": {"block": 0, "off": 0}}));
+        run(&mut s, "caret.set", json!({"pos": {"block": 0, "off": 4}, "extend": true}));
+        run(&mut s, "format.underline", json!({"style": "double"}));
+        assert_eq!(super::state(&s)["underlineStyle"].as_str(), Some("double"));
+        run(&mut s, "select.all", json!({}));
+        let st = super::state(&s);
+        assert!(st["underlineStyle"].is_null() && st["doubleStrike"].as_bool() == Some(true), "{st}");
+    }
 
     #[test]
     fn case_conversions() {
