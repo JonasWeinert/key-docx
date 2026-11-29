@@ -72,12 +72,15 @@ pub(super) fn compare(s: &mut Session, v: &Value) -> CmdResult {
     if !matches!(show_in, "original" | "revised" | "new") {
         return Err(CmdError::Params("`showIn` is \"original\", \"revised\" or \"new\"".into()));
     }
-    if let Some(path) = p::str(v, "original") {
-        let doc = crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?;
-        s.doc = doc;
-        s.doc.ensure_nonempty();
-        s.note_body_replaced();
-        s.math = None;
+    // A result shown in a new document (or compared from another original) opens beside this
+    // one, as Word opens it: this document, its file and its undo history stay as they are.
+    if show_in != "original" || p::str(v, "original").is_some() {
+        let base = match p::str(v, "original") {
+            Some(path) => crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?,
+            None => s.doc.clone(),
+        };
+        s.add_document(base);
+        s.dirty = true;
     }
     let level = p::str(v, "level").unwrap_or("word");
     let opts = CompareOptions {
