@@ -79,6 +79,42 @@ impl LayoutCache {
     pub fn last_was_incremental(&self) -> bool {
         self.resumed
     }
+    /// Key: gives the paragraph layouts whose words waited for the spelling provider
+    /// ([`crate::spelling`]), and are all answered now, their marks: the layout is kept (marks
+    /// move no line) with its proofing done again, and the next incremental layout places just
+    /// those paragraphs again. Layouts of paragraphs `doc` no longer has are dropped. How many
+    /// paragraphs there were.
+    pub fn reproof_answered(&mut self, doc: &Document) -> usize {
+        let ready: Vec<Key> = self
+            .paras
+            .iter()
+            .filter(|(_, p)| p.proof_waiting.as_ref().is_some_and(|w| crate::spelling::answered(&w.words)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        if ready.is_empty() {
+            return 0;
+        }
+        let paras = paragraphs_by_rev(doc);
+        let mut revs: Vec<u64> = Vec::new();
+        for k in ready {
+            let (Some(p), Some(pl)) = (paras.get(&k.rev), self.paras.get_mut(&k)) else { continue };
+            let Some(w) = pl.proof_waiting.as_deref() else { continue };
+            let (issues, words) = crate::para::proof_issues(p, &w.runs, &w.opts, w.typing, w.list_item);
+            let waiting = crate::spelling::Waiting::of(words, &w.runs, w.opts, w.typing, w.list_item);
+            let mut again = (**pl).clone();
+            again.issues = issues;
+            again.proof_waiting = waiting;
+            *pl = Arc::new(again);
+            revs.push(k.rev);
+        }
+        self.paras.retain(|k, p| p.proof_waiting.is_none() || paras.contains_key(&k.rev));
+        revs.sort_unstable();
+        revs.dedup();
+        if let Some(w) = &mut self.walk {
+            w.reproof.extend(revs.iter().copied());
+        }
+        revs.len()
+    }
     pub fn clear(&mut self) {
         self.paras.clear();
         self.measures.clear();
@@ -100,6 +136,32 @@ impl LayoutCache {
         self.styleref = Some((doc.body.to_vec(), self.env, ix.clone()));
         ix
     }
+}
+
+/// Every paragraph of `doc` (body, tables, headers, notes, text boxes), by revision.
+fn paragraphs_by_rev(doc: &Document) -> HashMap<u64, &Paragraph> {
+    fn walk<'a>(blocks: &'a [Arc<wordcraft_doc::Block>], out: &mut HashMap<u64, &'a Paragraph>) {
+        for b in blocks {
+            match &**b {
+                wordcraft_doc::Block::Para(p) => {
+                    out.insert(p.rev, p);
+                }
+                wordcraft_doc::Block::Table(t) => {
+                    for r in &t.rows {
+                        for c in &r.cells {
+                            walk(&c.blocks, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&doc.body, &mut out);
+    for p in doc.parts.values() {
+        walk(&p.blocks, &mut out);
+    }
+    out
 }
 
 pub(crate) fn hash_of<T: Hash>(t: &T) -> u64 {

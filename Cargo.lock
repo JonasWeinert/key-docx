@@ -4538,6 +4538,7 @@ version = "0.18.1"
 dependencies = [
  "base64 0.23.1",
  "craft-keymap",
+ "key-docx-macspell",
  "log",
  "memmap2",
  "rustix 1.1.6",
@@ -4554,6 +4555,15 @@ dependencies = [
  "wordcraft-validate",
  "wordcraft-zotero",
  "zip 3.0.0",
+]
+
+[[package]]
+name = "key-docx-macspell"
+version = "0.18.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

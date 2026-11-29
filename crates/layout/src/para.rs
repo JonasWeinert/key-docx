@@ -44,6 +44,7 @@ pub use paragraph::layout_para;
 #[cfg(test)]
 pub(crate) use paragraph::word_widths;
 pub use proof::{ProofRun, is_list_item, paragraph_issues, proof_runs, proof_text};
+pub(crate) use proof::proof_issues;
 
 /// A laid-out paragraph.
 #[derive(Clone, Debug)]
@@ -69,6 +70,8 @@ pub struct ParaLayout {
     pub notes: Vec<(usize, u32)>,
     /// Proofing issues: (byte start, byte end, grammar?).
     pub issues: Vec<(usize, usize, bool)>,
+    /// Key: the words waiting for the spelling provider's answer ([`crate::spelling`]).
+    pub proof_waiting: Option<Box<crate::spelling::Waiting>>,
     /// Drop cap: (clusters at the start that form it, lines it drops, the indent of those lines:
     /// the letter's width and its distance from the text, or 0 in the margin).
     pub drop_cap: Option<(usize, u8, f32)>,

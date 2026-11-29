@@ -205,6 +205,9 @@ pub(crate) struct Walk {
     pub(crate) end: End,
     /// Its headers and footers, by page.
     pub(crate) hf: Vec<HfPage>,
+    /// Key: revisions of paragraphs to lay out again although unchanged (their spelling answers
+    /// came in: [`super::LayoutCache::drop_answered_proofing`]).
+    pub(crate) reproof: Vec<u64>,
 }
 
 /// How a pass goes on from a [`Walk`]: from checkpoint `resume`, comparing checkpoints from block
@@ -328,7 +331,8 @@ pub(crate) fn plan(
     let before = old.iter().zip(new.iter()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
     let after = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count().min(old.len().min(new.len()) - before);
     let by = new.len() as isize - old.len() as isize;
-    let shift = Shift { from: old.len() - after, by };
+    let mut shift = Shift { from: old.len() - after, by };
+    let mut edited = (before, new.len() - after);
     // The edited blocks, now: `lo..hi`.
     let (mut lo, mut hi) = (before, new.len() - after);
     if lo == hi && by == 0 {
@@ -347,21 +351,62 @@ pub(crate) fn plan(
             }
         }
     }
+    // Paragraphs whose spelling answers came in are laid out again; outside the body (a header,
+    // a note) the plan can't place them, so everything is.
+    let mut reproof: Option<(usize, usize)> = None;
+    for &rev in &w.reproof {
+        // A footnote's paragraph is placed with the block holding its reference; a header's, an
+        // endnote's or a text box's can't be placed here, so everything is laid out (from the
+        // cached paragraph layouts).
+        let block = block_with_rev(doc, rev).or_else(|| {
+            let (id, _) = doc.parts.iter().find(|(_, p)| has_rev(&p.blocks, rev))?;
+            Some(if doc.parts.get(id).is_some_and(|p| p.kind == wordcraft_doc::PartKind::Footnote) { block_with_note(doc, *id)? } else { usize::MAX })
+        });
+        match block {
+            Some(usize::MAX) => return None,
+            Some(b) => reproof = Some(reproof.map_or((b, b + 1), |(a, c)| (a.min(b), c.max(b + 1)))),
+            None => {}
+        }
+    }
+    if let Some((a, c)) = reproof {
+        if (lo, hi) == (new.len(), new.len()) && by == 0 {
+            // Nothing else changed: just those blocks, as if they were edited (the old walk's
+            // pages after them are met again at once).
+            (lo, hi) = (a, c);
+            shift = Shift { from: c, by: 0 };
+            edited = (a, c);
+        } else {
+            (lo, hi) = (lo.min(a), hi.max(c));
+        }
+    }
     let resume = w.checkpoints.iter().rposition(|c| resumable(c) && (c.block == 0 || c.block + LOOKAHEAD <= lo))?;
     // A block reads the one before it (whether it follows a section break, its borders): the
     // first one after the edit can't meet the old walk yet.
-    Some(Plan { walk: w, resume, clean: hi.saturating_add(1), shift, edited: (before, new.len() - after) })
+    Some(Plan { walk: w, resume, clean: hi.saturating_add(1), shift, edited })
 }
 
 /// The top-level block holding the paragraph with revision `rev` (in a table's cells too).
 fn block_with_rev(doc: &Document, rev: u64) -> Option<usize> {
-    fn has(b: &Block, rev: u64) -> bool {
-        match b {
-            Block::Para(p) => p.rev == rev,
-            Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| c.blocks.iter().any(|b| has(b, rev)))),
-        }
+    doc.body.iter().position(|b| has_rev(std::slice::from_ref(b), rev))
+}
+
+/// The top-level block holding the reference to note part `id` (in a table's cells too).
+fn block_with_note(doc: &Document, id: u32) -> Option<usize> {
+    fn has(blocks: &[Arc<Block>], id: u32) -> bool {
+        blocks.iter().any(|b| match &**b {
+            Block::Para(p) => p.objects.iter().any(|o| matches!(o, wordcraft_doc::InlineObject::NoteRef { id: n, .. } if *n == id)),
+            Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| has(&c.blocks, id))),
+        })
     }
-    doc.body.iter().position(|b| has(b, rev))
+    doc.body.iter().position(|b| has(std::slice::from_ref(b), id))
+}
+
+/// Whether one of `blocks` holds the paragraph with revision `rev` (in a table's cells too).
+fn has_rev(blocks: &[Arc<Block>], rev: u64) -> bool {
+    blocks.iter().any(|b| match &**b {
+        Block::Para(p) => p.rev == rev,
+        Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| has_rev(&c.blocks, rev))),
+    })
 }
 
 fn same_opts(a: &LayoutOptions, b: &LayoutOptions) -> bool {
@@ -962,6 +1007,7 @@ impl Run {
             raw,
             end,
             hf,
+            reproof: Vec::new(),
         };
         ctx.cache.walk = Some(Box::new(walk));
     }

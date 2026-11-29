@@ -687,6 +687,14 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
     let label = list_label(&cx, &mut sh.b, mark_style);
     let joined_cluster_starts = joined_cluster_starts(p, &sh.b.clusters);
     let Shaped { b, has_page_fields, notes, drop_cap, drop_cap_w, maths, check_boxes, enclosures, rubies, displays, ptabs, left, runs, .. } = sh;
+    let (issues, proof_waiting) = match env.proofing {
+        Some(o) => {
+            let list_item = is_list_item(doc, p);
+            let (issues, words) = proof_issues(p, &runs, &o, env.typing_word, list_item);
+            (issues, crate::spelling::Waiting::of(words, &runs, o, env.typing_word, list_item))
+        }
+        None => (Vec::new(), None),
+    };
     let mut pl = ParaLayout {
         rp,
         substituted: b.substituted,
@@ -701,7 +709,8 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
         joined_cluster_starts,
         has_page_fields,
         notes,
-        issues: env.proofing.map(|o| proof_issues(p, &runs, &o, env.typing_word, is_list_item(doc, p))).unwrap_or_default(),
+        issues,
+        proof_waiting,
         drop_cap,
         hyph_after: Vec::new(),
         bidi_levels: b.levels,

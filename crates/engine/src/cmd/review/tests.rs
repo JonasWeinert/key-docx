@@ -1206,3 +1206,73 @@ fn preexisting_table_with_redlined_cell_content_preserves_table_shell() {
         assert!(s_rt.run("review.changes", &json!({})).unwrap().as_array().unwrap().is_empty());
     }
 }
+
+/// Key: a spelling provider (`wordcraft_layout::spelling`) spells German, which has no
+/// dictionary here: layout never waits for it, its answers show once the paragraphs waiting for
+/// them are laid out again (`Session::refresh_proofing`), and the proofing commands wait for it,
+/// suggest its words and ignore through it.
+#[test]
+fn a_spelling_provider_marks_words_once_it_has_answered() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wordcraft_proof::ProofLang;
+
+    /// Words ending in `q` are wrong; it answers layout once `answered` is set.
+    struct Provider {
+        answered: AtomicBool,
+    }
+    impl wordcraft_layout::spelling::SpellingProvider for Provider {
+        fn spells(&self, lang: ProofLang) -> bool {
+            lang == ProofLang::De
+        }
+        fn check(&self, _: ProofLang, words: &[&str], wait: bool) -> Vec<Option<bool>> {
+            let known = wait || self.answered.load(Ordering::SeqCst);
+            words.iter().map(|w| known.then(|| w.ends_with('q'))).collect()
+        }
+        fn suggest(&self, _: ProofLang, word: &str, _: usize) -> Vec<String> {
+            vec![word.trim_end_matches('q').to_string()]
+        }
+    }
+    fn marks(s: &mut Session) -> Vec<(usize, usize, bool)> {
+        let l = s.layout();
+        l.pages
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .filter_map(|i| if let wordcraft_layout::Placed::Lines { para, .. } = i { Some(para.issues.clone()) } else { None })
+            .flatten()
+            .collect()
+    }
+
+    let provider = Arc::new(Provider { answered: AtomicBool::new(false) });
+    wordcraft_layout::spelling::set_provider(Some(provider.clone()));
+    // Pages of English (spelled at once), German waiting for the provider on the third page.
+    let english = "The quiet river runs past the old mill and the green fields.\n".repeat(120);
+    let mut s = Session::new(Document::from_text(&format!("{english}Ein Hausq steht im Wald.\nDer Baum ist alt.\n{english}")));
+    s.sel = crate::Selection { anchor: wordcraft_doc::Pos::body(120, 0), focus: wordcraft_doc::Pos::body(121, 17) };
+    s.run("review.language", &json!({"lang": "de-DE"})).unwrap();
+    s.sel = crate::Selection::caret(wordcraft_doc::Pos::body(0, 0));
+    assert!(s.layout().pages.len() > 4);
+    assert!(marks(&mut s).is_empty(), "nothing is known yet");
+    // The commands wait for the answers.
+    let issues = s.run("review.issues", &json!({})).unwrap();
+    let words: Vec<&str> = issues.as_array().unwrap().iter().filter_map(|i| i["text"].as_str()).collect();
+    assert_eq!(words, ["Hausq"]);
+    assert_eq!(issues[0]["suggestions"], json!(["Haus"]));
+    assert_eq!(issues[0]["message"], "Möglicher Rechtschreibfehler");
+    // Answered: only the paragraph that waited is laid out again, incrementally, and the pages
+    // are the ones a full layout makes.
+    provider.answered.store(true, Ordering::SeqCst);
+    assert!(s.refresh_proofing());
+    assert_eq!(marks(&mut s), [(4, 9, false)]);
+    assert!(s.layout_was_incremental(), "the refresh went through incremental layout");
+    let pages = s.layout().pages.clone();
+    s.relayout();
+    let full = s.layout();
+    assert_eq!(pages.len(), full.pages.len());
+    assert!(pages.iter().zip(&full.pages).all(|(a, b)| a.items.len() == b.items.len()));
+    assert_eq!(marks(&mut s), [(4, 9, false)]);
+    assert!(!s.refresh_proofing(), "nothing waits any more");
+    s.run("review.ignoreAll", &json!({"word": "Hausq"})).unwrap();
+    assert!(marks(&mut s).is_empty());
+    wordcraft_layout::spelling::set_provider(None);
+}
