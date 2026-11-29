@@ -240,3 +240,132 @@ pub(super) fn split_table(s: &mut Session, _: &Value) -> CmdResult {
     s.sel = Selection::caret(Pos { story, path: after, off: 0 });
     sel_result(s)
 }
+
+/// Insert Cells (Word's dialog): `shift: "right"` puts as many empty cells before the selected
+/// cells of each row as are selected there, and the row's cells from there move right, keeping
+/// their widths (the row then runs past the table's right edge, as in Word); `"down"` and
+/// `"row"` insert entire rows above, as Word's Shift cells down does; `"column"` entire columns
+/// to the left. The caret goes into the first new cell.
+pub(super) fn insert_cells(s: &mut Session, v: &Value) -> CmdResult {
+    match p::str(v, "shift").unwrap_or("down") {
+        "down" | "row" => return row(s, false),
+        "column" => return col(s, false),
+        "right" => {}
+        other => return Err(CmdError::Params(format!("`shift` is right, down, row or column, not `{other}`"))),
+    }
+    let (tp, r, _) = cell(s)?;
+    // Per row: the first selected cell and how many are selected there.
+    let mut rows: std::collections::BTreeMap<usize, (usize, usize)> = std::collections::BTreeMap::new();
+    for (rr, cc) in selected_cells(s) {
+        let e = rows.entry(rr).or_insert((cc, 0));
+        e.0 = e.0.min(cc);
+        e.1 += 1;
+    }
+    let story = s.sel.focus.story;
+    let t = s.doc.table_mut(story, &tp)?;
+    if rows.iter().any(|(rr, (_, n))| t.rows.get(*rr).is_none_or(|row| row.cells.len() + n > wordcraft_doc::table::MAX_COLS)) {
+        return Err(CmdError::Failed("a row can't have more cells".into()));
+    }
+    shift_cells_right(t, &rows);
+    sync_cell_widths(t);
+    // A table with a width of its own grows with the row: the layout would squeeze it back.
+    if t.props.width.is_some() || t.props.width_pct.is_some() {
+        t.props.width = Some(t.grid.iter().sum());
+        t.props.width_pct = None;
+    }
+    let first = rows.get(&r).map_or(0, |(c, _)| *c);
+    fix_caret(s, &tp, r, first)
+}
+
+/// [`insert_cells`]'s table edit: the new cells go in and the grid is rebuilt from where every
+/// row's cells now start and end. Rows left alone keep their cells' places; a vertical merge
+/// the shift breaks ends there.
+fn shift_cells_right(t: &mut wordcraft_doc::Table, rows: &std::collections::BTreeMap<usize, (usize, usize)>) {
+    use wordcraft_doc::props::VMerge;
+    let n = t.cols().max(1);
+    let fallback = t.grid.last().copied().filter(|w| *w > 0.0).unwrap_or(72.0);
+    let mut grid = t.grid.clone();
+    grid.resize(n, fallback);
+    let mut xs = vec![0.0f32];
+    for w in &grid {
+        xs.push(xs.last().copied().unwrap_or(0.0) + w.max(1.0));
+    }
+    let at = |g: usize| xs.get(g.min(n)).copied().unwrap_or(0.0);
+    // Every row's cells as (start, end) x, with the new cells in.
+    let mut spans: Vec<Vec<(f32, f32)>> = Vec::with_capacity(t.rows.len());
+    for (ri, row) in t.rows.iter_mut().enumerate() {
+        let mut g = row.first_grid();
+        let mut cells: Vec<(f32, f32)> = row
+            .cells
+            .iter()
+            .map(|c| {
+                let x = (at(g), at(g + c.span()));
+                g += c.span();
+                x
+            })
+            .collect();
+        if let Some(&(first, count)) = rows.get(&ri) {
+            let start = cells.get(first).map_or_else(|| cells.last().map_or(at(row.first_grid()), |c| c.1), |c| c.0);
+            let widths: Vec<f32> = cells.iter().map(|(a, b)| b - a).collect();
+            let mut fresh = Vec::with_capacity(count);
+            for k in 0..count {
+                let like = row.cells.get(first + k).or(row.cells.last());
+                let mut nc = wordcraft_doc::Cell::empty();
+                if let Some(l) = like {
+                    nc.props = l.props.clone();
+                }
+                nc.props.span = 1;
+                nc.props.vmerge = VMerge::None;
+                fresh.push((nc, widths.get(first + k).or(widths.last()).copied().unwrap_or(fallback)));
+            }
+            for c in row.cells.iter_mut().skip(first) {
+                c.props.vmerge = VMerge::None;
+            }
+            let mut ws: Vec<f32> = widths[..first.min(widths.len())].to_vec();
+            ws.extend(fresh.iter().map(|(_, w)| *w));
+            ws.extend(widths.iter().skip(first));
+            for (k, (nc, _)) in fresh.into_iter().enumerate() {
+                row.cells.insert(first + k, nc);
+            }
+            let mut x = cells.first().map_or(start, |c| c.0);
+            cells = ws
+                .iter()
+                .map(|w| {
+                    let c = (x, x + w);
+                    x += w;
+                    c
+                })
+                .collect();
+        }
+        spans.push(cells);
+    }
+    // The grid: every place a cell starts or ends.
+    let mut lines: Vec<f32> = std::iter::once(0.0).chain(spans.iter().flatten().flat_map(|(a, b)| [*a, *b])).collect();
+    lines.sort_by(f32::total_cmp);
+    lines.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    let line = |x: f32| lines.iter().enumerate().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(0, |(i, _)| i);
+    let cols = lines.len().saturating_sub(1);
+    t.grid = lines.windows(2).map(|w| w[1] - w[0]).collect();
+    for (row, cells) in t.rows.iter_mut().zip(&spans) {
+        let Some((first, last)) = cells.first().zip(cells.last()) else { continue };
+        row.props.grid_before = u32::try_from(line(first.0)).unwrap_or(0);
+        row.props.grid_after = u32::try_from(cols.saturating_sub(line(last.1))).unwrap_or(0);
+        for (c, (a, b)) in row.cells.iter_mut().zip(cells) {
+            c.props.span = u32::try_from(line(*b).saturating_sub(line(*a)).max(1)).unwrap_or(1);
+        }
+    }
+    // A merge continued from a cell that isn't above it any more ends.
+    for ri in 1..t.rows.len() {
+        for ci in 0..t.rows[ri].cells.len() {
+            if t.rows[ri].cells[ci].props.vmerge != VMerge::Continue {
+                continue;
+            }
+            let g = t.grid_col(ri, ci);
+            let span = t.rows[ri].cells[ci].span();
+            let above = t.cell_at_grid(ri - 1, g).filter(|&cj| t.grid_col(ri - 1, cj) == g).and_then(|cj| t.rows[ri - 1].cells.get(cj));
+            if !above.is_some_and(|a| a.span() == span && a.props.vmerge != VMerge::None) {
+                t.rows[ri].cells[ci].props.vmerge = VMerge::None;
+            }
+        }
+    }
+}

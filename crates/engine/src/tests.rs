@@ -9332,6 +9332,58 @@ fn deleting_the_last_cell_column_never_leaves_a_table_without_rows() {
     assert!(s.doc.body.iter().any(|b| b.as_table().is_some_and(|t| !t.rows.is_empty())));
 }
 
+/// Insert Cells › Shift cells right: new empty cells before the selected ones, the row's cells
+/// move right keeping their widths and the other rows stay as they were; Shift cells down
+/// inserts entire rows above, as Word does. One undo step each.
+#[test]
+fn insert_cells_shifts_the_selected_cells_right_or_inserts_rows() {
+    let mut s = s();
+    run(&mut s, "insert.table", json!({"rows": 2, "cols": 3}));
+    let ti = s.doc.body.iter().position(|b| b.as_table().is_some()).unwrap() as u32;
+    let at = |r: u32, c: u32, off: usize| json!({"pos": {"story": "body", "path": [ti, r, c, 0], "off": off}});
+    for (i, t) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+        run(&mut s, "caret.set", at(i as u32 / 3, i as u32 % 3, 0));
+        run(&mut s, "text.insert", json!({"text": t}));
+    }
+    let table = |s: &Session| s.doc.body.iter().find_map(|b| b.as_table().cloned()).unwrap();
+    let texts = |t: &wordcraft_doc::Table, r: usize| -> Vec<String> {
+        t.rows[r].cells.iter().map(|c| c.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()).collect()
+    };
+    let before = table(&s);
+    let lefts = |t: &wordcraft_doc::Table, r: usize| -> Vec<f32> {
+        let mut x = t.grid.iter().take(t.rows[r].first_grid()).sum::<f32>();
+        t.rows[r].cells.iter().map(|c| { let at = x; x += c.props.width.unwrap_or(0.0); at }).collect()
+    };
+    // The caret in "b" (row 0, cell 1).
+    run(&mut s, "caret.set", at(0, 1, 0));
+    run(&mut s, "table.insertCells", json!({"shift": "right"}));
+    let t = table(&s);
+    assert_eq!(texts(&t, 0), ["a", "", "b", "c"]);
+    assert_eq!(texts(&t, 1), ["d", "e", "f"], "the other row keeps its cells");
+    assert_eq!(s.sel.focus.path.cell().map(|(_, r, c)| (r, c)), Some((0, 1)), "the caret is in the new cell");
+    let w = |t: &wordcraft_doc::Table, r: usize, c: usize| t.rows[r].cells[c].props.width.unwrap_or(0.0);
+    assert!((w(&t, 0, 1) - w(&before, 0, 1)).abs() < 0.6 && (w(&t, 0, 3) - w(&before, 0, 2)).abs() < 0.6, "widths are kept");
+    assert_eq!(lefts(&t, 1), lefts(&before, 1), "the other row's cells stay where they were");
+    assert_eq!(t.rows[0].cells.iter().map(|c| c.span()).sum::<usize>() + t.rows[0].first_grid() + t.rows[0].grid_after(), t.grid.len());
+    assert_eq!(t.rows[1].cells.iter().map(|c| c.span()).sum::<usize>() + t.rows[1].first_grid() + t.rows[1].grid_after(), t.grid.len());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(table(&s), before, "one undo step");
+    // Two cells selected in row 1: two new cells before them.
+    run(&mut s, "caret.set", at(1, 1, 0));
+    let mut to = at(1, 2, 1);
+    to["extend"] = json!(true);
+    run(&mut s, "caret.set", to);
+    run(&mut s, "table.insertCells", json!({"shift": "right"}));
+    assert_eq!(texts(&table(&s), 1), ["d", "", "", "e", "f"]);
+    run(&mut s, "edit.undo", json!({}));
+    // Shift cells down: an entire row above.
+    run(&mut s, "caret.set", at(1, 0, 0));
+    run(&mut s, "table.insertCells", json!({"shift": "down"}));
+    let t = table(&s);
+    assert_eq!((t.rows.len(), texts(&t, 1), texts(&t, 2)), (3, vec![String::new(); 3], vec!["d".to_string(), "e".into(), "f".into()]));
+    assert!(s.run("table.insertCells", &json!({"shift": "sideways"})).is_err());
+}
+
 #[test]
 fn center_after_select_paragraph_leaves_the_next_paragraph_alone() {
     // #418: Select Paragraph ends at the next paragraph's start; that paragraph isn't selected.
